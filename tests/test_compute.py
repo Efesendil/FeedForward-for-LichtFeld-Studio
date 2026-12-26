@@ -132,7 +132,7 @@ class DeviceTests(TestCase):
             self.assertIn("https://pypi.org/simple", command)
             self.assertFalse({"--no-config", "--exclude-newer", "--index-strategy"}.intersection(command))
 
-        for key in MODELS:
+        for key in (key for key, spec in MODELS.items() if spec.torch):
             manifests = []
             report = dict(name="test", message="", supported=True, detected=True)
             with (self.subTest(key=key), patch("feedforward.licensing.require_ack"),

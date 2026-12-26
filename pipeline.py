@@ -80,6 +80,10 @@ def _intact(path, record, cancel):
         if cancel is not None and cancel.is_set():
             raise InterruptedError()
         name = f"frame_{index:06d}.jpg"
+        if record.get("omitted_images"):
+            name = row["image"]
+            if not re.fullmatch(r"frame_\d{6}\.jpg", name):
+                return False
         if record.get("settings", {}).get("panorama"):
             name = row["image"]
             from .panorama import VIDEO_FRAME_NAME
@@ -118,7 +122,37 @@ def destination(parent, name, fingerprint, fresh, cancel=None):
         n += 1
 
 
+def track(frames, settings, cancel, progress, metrics):
+    """Run a backend that manages its own process and GPU memory."""
+    spec = MODELS[settings["backend"]]
+    metrics.update(device="cuda", estimated_gib=None, free_gib=None, gpu=None)
+    reconstruct: Backend = importlib.import_module(f".backends.{spec.key}", __package__).reconstruct
+    start = monotonic()
+    result = reconstruct(frames, settings, cancel, progress)
+    metrics.update(inference_seconds=monotonic() - start, peak_allocated_gib=None, peak_reserved_gib=None,
+                   diagnostics=result.diagnostics, scale=result.scale)
+    return result
+
+
+def omit_unplaced(views, frames, ids, settings, metrics):
+    """Remove images the tracker could not place. Names of the remaining images do not change."""
+    placed = {v.path for v in views}
+    omitted = [p for p in frames if p not in placed]
+    if not omitted:
+        return frames, ids
+    for path in omitted:
+        path.unlink()
+        if settings.get("training_masks"):
+            (Path(settings["training_masks"]) / (path.stem + ".png")).unlink(missing_ok=True)
+            metrics["mask_hashes"].pop(path.stem + ".png", None)
+    kept = [(p, i) for p, i in zip(frames, ids, strict=True) if p in placed]
+    metrics.update(image_count=len(kept), omitted_images=[p.name for p in omitted])
+    return [p for p, _ in kept], [i for _, i in kept]
+
+
 def infer(frames, settings, cancel, progress, metrics):
+    if not MODELS[settings["backend"]].torch:
+        return track(frames, settings, cancel, progress, metrics)
     import torch
 
     spec = MODELS[settings["backend"]]
@@ -171,6 +205,8 @@ def trajectory(views):
 
 
 def prepare_model(settings, cancel, progress):
+    if not MODELS[settings["backend"]].files:
+        return
     from .model_access import execute
 
     result = execute(dict(settings, setup_action="prepare"), None, cancel, lambda f, m: progress(0.04 * f, m))
@@ -185,6 +221,8 @@ def run_pipeline(settings, cancel, progress: Progress, *, staging=None, memory_p
 
     start = monotonic()
     validate(settings)
+    if not MODELS[settings["backend"]].dense:
+        settings = dict(settings, write_depth_maps=False)
     if settings.get("auto_mask"):
         from .masking import metadata, validate as validate_masks
         validate_masks(settings["auto_mask"])
@@ -282,10 +320,12 @@ def run_pipeline(settings, cancel, progress: Progress, *, staging=None, memory_p
                            mask_hashes={p.name: digest(p) for p in masks.glob("*.png")})
             original_progress = progress
             progress = lambda f, m: original_progress(0.30 + (f - 0.20)*0.875, m)
-        result = infer(frames, settings, cancel, progress, metrics)
+        result = infer(frames, dict(settings, _source_ids=ids), cancel, progress, metrics)
         if cancel.is_set():
             raise InterruptedError()
         views = result.views
+        if not spec.dense:
+            frames, ids = omit_unplaced(views, frames, ids, settings, metrics)
         validate_views(views, frames)
         for v, identifier in zip(views, ids, strict=True):
             v.source_id = identifier

@@ -476,8 +476,9 @@ class PipelineTests(unittest.TestCase):
                               data["license_url"], data["attribution"], data["restrictions"]):
                     self.assertIn(value, notice)
                 self.assertIn("GPL-3.0-or-later", notice)
-                self.assertEqual("FAIR" in notice, spec.key != "lingbot1")
-                self.assertIn("Robbyant" if spec.key.startswith("lingbot") else "Meta", notice)
+                self.assertEqual("FAIR" in notice, spec.key not in ("lingbot1", "cuvslam"))
+                owner = "Robbyant" if spec.key.startswith("lingbot") else "NVIDIA" if spec.key == "cuvslam" else "Meta"
+                self.assertIn(owner, notice)
 
     def test_receipt_required_before_replay(self):
         from feedforward.licensing import receipt

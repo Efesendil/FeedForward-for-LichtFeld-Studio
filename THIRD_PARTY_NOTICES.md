@@ -41,6 +41,13 @@ directly from GitHub and Hugging Face respectively.
 - [FAIR Noncommercial Research License v1 source terms](https://github.com/facebookresearch/loopmap/blob/7b8a2a7762b6545a3fb1912db3787881d6349a1a/LICENSE). Noncommercial research only, including results and outputs. No commercial uses. Follow the FAIR Acceptable Use Policy. Individual Hub approval required for gated downloads.
 - [Checkpoint terms](https://huggingface.co/facebook/loopmap/blob/62fda9617533dc0da792a8ac0062b5fb86dfd051/LICENSE)
 
+### cuVSLAM
+
+- [nvidia-isaac/cuVSLAM](https://github.com/nvidia-isaac/cuVSLAM/tree/v17.0.1) at `51631ba358ea51262342f9ae649820d639363eb9`, installed from the [v17.0.1 release wheels](https://github.com/nvidia-isaac/cuVSLAM/releases/tag/v17.0.1)
+- [NVIDIA Community License](LICENSES/NVIDIA-Community-License.txt). Use only on NVIDIA platforms. Commercial use is allowed. NVIDIA claims no ownership of outputs.
+- The wheels list their own third-party components. Setup also installs NVIDIA's cuBLAS, cuSOLVER, cuSPARSE and nvJitLink wheels from PyPI under the [CUDA Toolkit EULA](https://docs.nvidia.com/cuda/eula/index.html), plus NumPy and PyYAML.
+- cuVSLAM runs in a separate process. No NVIDIA files ship in the plugin ZIP.
+
 The two Meta checkpoint license Git blobs at these revisions match the
 source agreement and policy (Git blob 01465aec627c2698f972ca68abcabf54a497db14).
 The [full FAIR text including the AUP](LICENSES/FAIR-Noncommercial-Research-License-v1.txt)

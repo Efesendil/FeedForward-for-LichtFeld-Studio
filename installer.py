@@ -131,7 +131,7 @@ def hardware_report() -> dict[str, object]:
         result = subprocess.run(
             [
                 nvidia_smi,
-                "--query-gpu=name,memory.total,memory.free,compute_cap",
+                "--query-gpu=name,memory.total,memory.free,compute_cap,driver_version",
                 "--format=csv,noheader,nounits",
             ],
             capture_output=True,
@@ -217,7 +217,18 @@ def _gpu_report(row: list[str]) -> dict[str, object]:
             "message": message,
         }
     )
+    if len(row) > 4:
+        report["driver"] = row[4].strip()
     return report
+
+
+def hardware_problem(key, report):
+    """LoopMap and cuVSLAM do not share the BF16 and VRAM floor of the CUDA-only models."""
+    if key == "loopmap" or not report or report.get("supported") is not False:
+        return ""
+    if key == "cuvslam":
+        return "" if report.get("detected") else "cuVSLAM needs an NVIDIA GPU with a working driver."
+    return str(report["message"])
 
 
 def _plugin_root() -> Path:
@@ -251,6 +262,10 @@ def missing_dependencies(key, refine=False):
     if key == "loopmap" and os.getenv(compute.DEVICE_ENV, "").strip().lower() == "mlx":
         modules.append("mlx")
     missing = [name for name in modules if not (site / name).exists()]
+    if not spec.torch:
+        from . import cuvslam_runtime
+
+        return tuple(missing) if cuvslam_runtime.installed() else (*missing, "cuVSLAM runtime")
     if "huggingface_hub" not in missing and not (site / "huggingface_hub-2.7.0.dist-info").is_dir():
         missing.append("Hugging Face Hub 2.7.0")
     if spec.module not in missing:
@@ -369,9 +384,9 @@ def install_dependencies(cancel, progress, key, refine=False, *, uv=None, host_p
     if key == "loopmap":
         progress(0.01, f"Preparing LoopMap for {target}")
     else:
-        progress(0.01, f"Checking {report['name']}. {report['message']}")
-    if key != "loopmap" and report["supported"] is False:
-        raise RuntimeError(report["message"])
+        progress(0.01, f"Checking {report['name']}." + (f" {report['message']}" if spec.torch else ""))
+    if problem := hardware_problem(key, report):
+        raise RuntimeError(problem)
     if uv is None:
         import lichtfeld as lf
 
@@ -404,6 +419,14 @@ def install_dependencies(cancel, progress, key, refine=False, *, uv=None, host_p
             "Creating isolated environment",
         )
     pip = ["pip", "install", "--python", str(python)]
+    if not spec.torch:
+        from . import cuvslam_runtime
+
+        run(pip + ["--index-url", "https://pypi.org/simple", "numpy", "scipy>=1.11", "Pillow",
+                   "opencv-python-headless>=4.8,<5", "pycolmap==3.13.0"], 0.10, "Installing reconstruction packages")
+        cuvslam_runtime.install(uv, python, report, cancel, progress)
+        _check(spec, python, refine, cancel, progress)
+        return
     with TemporaryDirectory(prefix="feedforward-torch-") as tmp:
         torch = compute.torch_install(target, Path(tmp), vision="torchvision" in spec.imports)
         run(pip + torch, 0.10, f"Installing PyTorch for {target}")
@@ -438,6 +461,11 @@ def install_dependencies(cancel, progress, key, refine=False, *, uv=None, host_p
     # LoopMap retained the same package version across the acceleration update.
     reinstall = ["--reinstall-package", spec.module] if key == "loopmap" else []
     run(pip + ["--no-deps", *reinstall, spec.archive], 0.78, "Installing pinned " + spec.name)
+    _check(spec, python, refine, cancel, progress)
+
+
+def _check(spec, python, refine, cancel, progress):
+    root = _plugin_root()
     progress(0.94, "Checking imports and compute device")
     _run(
         [
@@ -447,7 +475,7 @@ def install_dependencies(cancel, progress, key, refine=False, *, uv=None, host_p
             "utf8",
             str(root / "worker.py"),
             "check",
-            key,
+            spec.key,
             "refine" if refine else "basic",
         ],
         cwd=root,

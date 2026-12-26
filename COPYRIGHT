@@ -9,6 +9,10 @@ It comes without warranty to the extent permitted by law. See LICENSE,
 including sections 15 through 17. Source and contact via
 https://github.com/Draftmode25/FeedForward-for-LichtFeld-Studio
 
+Modified version. The cuVSLAM backend and its integration were added in
+December 2026 by the maintainers of this fork, under the same license.
+See CHANGELOG.md for the list of changes.
+
 This grant covers original plugin code, including its tests and tools.
 It does not relicense third-party materials, interface screenshots, marks,
 footage, examples or generated results. Earlier distributions retain their

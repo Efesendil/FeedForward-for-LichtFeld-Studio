@@ -59,6 +59,30 @@ depths. The `pole_depth_alignment` report prevents reapplying corrections
 when creating masked copies. Bump `DEPTH_ALIGNMENT_VERSION` if this
 algorithm changes to invalidate cached constrained reconstructions.
 
+## cuVSLAM process
+
+`Spec.torch=False` marks a backend that manages its own process. `Spec.dense=False`
+marks sparse geometry and disables depth maps. cuVSLAM uses both.
+
+- `backends/cuvslam.py` runs in the normal worker. It decodes the video,
+  estimates the focal length, sends grayscale frames and builds the views.
+- `backends/cuvslam_tracker.py` runs in Linux with NVIDIA's wheel. It is sent
+  over stdin, so no path translation or second plugin copy is needed. Keep it
+  self-contained and compatible with Python 3.10.
+- `cuvslam_runtime.py` picks the wheel and CUDA version, installs them and
+  builds the launch command. Update `VERSION`, `WHEELS` and the Spec revisions
+  together. Version 18 renames the wheels and changes the `Tracker` constructor.
+
+In monocular mode cuVSLAM 17 always returns a pose. While it initializes or
+is lost it repeats the last one and sets `State.warming_up`. Never export such
+a frame. The opening two seconds are played backwards first so tracking has
+started before the first training image. `get_all_slam_poses` supplies poses
+corrected by loop closures. Landmarks are in the current camera frame, so their
+Z is camera-Z depth. Those that miss their own observation by over 3 px are dropped.
+
+`tests/test_cuvslam.py` replaces NVIDIA's library with a stand-in that knows
+the true poses. It verifies the protocol, coordinates and export, not tracking quality.
+
 ## Model setup worker
 
 `model_access.py` runs in a fresh process per action. The Hub client is

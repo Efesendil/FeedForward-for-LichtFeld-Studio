@@ -1,5 +1,9 @@
 # FeedForward for LichtFeld Studio
 
+> **Fork notice** · This fork of
+> [Draftmode25/FeedForward-for-LichtFeld-Studio](https://github.com/Draftmode25/FeedForward-for-LichtFeld-Studio)
+> keeps every original model and adds [NVIDIA cuVSLAM](#nvidia-cuvslam).
+
 **Go from handheld video to a 3D reconstruction in minutes.** FeedForward
 estimates where the camera was for each frame, builds a point cloud and
 exports a COLMAP-format dataset ready for Gaussian splat training in LichtFeld
@@ -96,6 +100,7 @@ with each asset. Original release files may lack embedded notices.
 | [LingBot-Map 2.0](https://github.com/Robbyant/lingbot-map-v2) | Fast causal streaming and longer walks. No GCR or global loop correction | 1,200 | Public, CC BY-NC 4.0 plus component terms |
 | [VGGT-Omega](https://github.com/facebookresearch/vggt-omega) | One global pass on a compact set of overlapping views | 64 | Gated, FAIR noncommercial research |
 | [LoopMap](https://github.com/facebookresearch/loopmap) | Iterative alignment from the original images with optional CPU offload | 120 | Gated, FAIR noncommercial research |
+| [cuVSLAM](https://github.com/nvidia-isaac/cuVSLAM) | Camera tracking for one continuous video. Sparse seed cloud, no depth maps | 600 | Public, NVIDIA Community License |
 
 On first use, **Iterative** selects **LoopMap** and **Feed-forward**
 defaults to **VGGT-Omega**. LoopMap always uses its built-in VGGT-Omega
@@ -108,6 +113,22 @@ when available. The first run can take longer while kernels compile.
 With LoopMap access, you can run it without a separate VGGT-Omega
 installation or approval. Only the
 active model is installed and run.
+
+### NVIDIA cuVSLAM
+
+Choose **Method > Visual SLAM** to place the cameras with classic visual SLAM
+instead of a neural network. cuVSLAM follows every frame of the video, up to
+the tracking rate, and FeedForward exports the images you sampled. There are
+no model weights to download and no image count limit from VRAM.
+
+- **Good for** long, steady walkthroughs with texture and sideways motion.
+- **Not supported**: multiple clips, 360 video and Detailed (SAM) masking.
+- **Output**: poses, one pinhole camera and a sparse seed cloud. Scale is relative.
+- **Windows** needs WSL2 with Ubuntu 24.04. See [cuVSLAM setup](SETUP.md#cuvslam-on-windows).
+
+**Status** · Experimental. The export path is covered by automated tests
+against a stand-in for NVIDIA's library. Tracking with the real library on a
+GPU has not been validated yet.
 
 ### Camera coverage
 

@@ -44,7 +44,7 @@ class LicensingTests(unittest.TestCase):
               patch.object(model_access, "cached") as cache,
               patch.object(installer, "_run") as run):
             for spec in MODELS.values():
-                if spec.key == "lingbot1":
+                if spec.key in ("lingbot1", "cuvslam"):
                     continue
                 with self.assertRaises(PermissionError):
                     installer.install_dependencies(Event(), Mock(), spec.key)

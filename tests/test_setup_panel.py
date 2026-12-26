@@ -287,11 +287,11 @@ class SetupPanelTests(unittest.TestCase):
 
     def test_masking_setup_is_separate_from_reconstruction_method(self):
         panel = self.panel
-        self.ui.combo.side_effect = [(True, 2), (True, 2)]
+        self.ui.combo.side_effect = [(True, 3), (True, 2)]
         with patch.object(panel, "_setup_button", return_value=False) as button:
             panel._draw_setup(self.ui)
             self.assertIn("SAM 2.1 Tiny model and license", [c.args[1] for c in button.call_args_list])
-        self.assertEqual(self.ui.combo.call_args_list[0].args[2], ["Feed-forward", "Iterative", "Masking"])
+        self.assertEqual(self.ui.combo.call_args_list[0].args[2], ["Feed-forward", "Iterative", "Visual SLAM", "Masking"])
         self.assertEqual(self.ui.combo.call_args_list[1].args[2], [
             "Lightweight (PP-HumanSeg INT8 BQ)", "Balanced (PP-HumanSeg FP32)",
             "Detailed (SAM 2.1 Tiny + PP-HumanSeg)"])
@@ -784,7 +784,7 @@ class SetupPanelTests(unittest.TestCase):
             self.ui.row.return_value.__enter__.return_value.button_styled.return_value = False
             for spec in main_panel.MODELS.values():
                 self.ui.checkbox.return_value = (False, False)
-                if spec.key == "lingbot1":
+                if spec.key in ("lingbot1", "cuvslam"):
                     self.assertTrue(panel._draw_access(self.ui, spec))
                     continue
                 self.assertFalse(panel._draw_access(self.ui, spec))

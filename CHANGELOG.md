@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.4.0 (2026-12-26)
+
+This release is from a fork. It adds one reconstruction method. The four
+existing models keep their behavior and settings.
+
+- Choose **Method > Visual SLAM > cuVSLAM** to estimate cameras with NVIDIA
+  cuVSLAM 17.0.1. It follows a single video at full rate, then exports only
+  the sampled training images. Loop closure corrects drift.
+- On Windows cuVSLAM runs in WSL2, because NVIDIA publishes it for Linux only.
+  Setup installs the pinned wheel and NVIDIA's CUDA libraries into your Linux
+  home folder. No CUDA Toolkit or administrator rights are needed inside Linux.
+- The lens is estimated from the clip with COLMAP. Enter **Horizontal field
+  of view** if you know it.
+- Images without a reliable pose are left out of the dataset and listed in
+  `feedforward.json`.
+- cuVSLAM exports a sparse seed cloud and no training depth maps.
+
 ## 1.3.1 (2026-12-26)
 
 - Fixed a repeated Setup prompt for LoopMap and VGGT-Omega after restarting

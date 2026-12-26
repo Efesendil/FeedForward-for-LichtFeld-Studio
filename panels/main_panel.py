@@ -22,7 +22,7 @@ import lichtfeld as lf
 from .. import licensing, masking, mask_models
 from ..panorama import DEFAULTS as PANORAMA_DEFAULTS, POLE_FOV, validate_panorama, view_count
 from ..privacy import redact
-from ..backends import CheckpointRequired, LOOPMAP_ACCELERATION, MODELS, QUALITY, Progress, estimate_gib, validate
+from ..backends import CheckpointRequired, LOOPMAP_ACCELERATION, MODELS, QUALITY, Progress, estimate_gib, source_problem, validate
 from ..extraction import VIDEO_EXTENSIONS, probe_video, sample_rate
 from ..installer import (
     DependencyCheckError,
@@ -30,6 +30,7 @@ from ..installer import (
     LOW_FREE_VRAM_GIB,
     MINIMUM_VRAM_GIB,
     RECOMMENDED_FREE_GIB,
+    hardware_problem,
     hardware_report,
     install_dependencies,
     storage_report,
@@ -52,7 +53,7 @@ MODEL_PREFERENCES = Path.home() / ".lichtfeld/feedforward/model-selection.json"
 
 def _model_selection():
     """Restore only known model IDs. No credentials, inputs or checkpoint paths."""
-    preferred = {"Feed-forward": "omega", "Iterative": "loopmap"}
+    preferred = {"Feed-forward": "omega", "Iterative": "loopmap", "Visual SLAM": "cuvslam"}
     try:
         saved = json.loads(MODEL_PREFERENCES.read_text(encoding="utf8"))
     except (OSError, ValueError):
@@ -63,7 +64,8 @@ def _model_selection():
         key = saved.get(method)
         if isinstance(key, str) and key in MODELS and MODELS[key].method == method:
             preferred[method] = key
-    return preferred["Feed-forward" if saved.get("active") == "Feed-forward" else "Iterative"], preferred
+    active = saved.get("active")
+    return preferred[active if isinstance(active, str) and active in preferred else "Iterative"], preferred
 
 
 DEPTH_MARKER = ".lingbot_depth"
@@ -464,7 +466,7 @@ class FeedForwardPanel(lf.ui.Panel):
         except (ValueError, OSError) as exc:
             self._status_changed(str(exc), failed=True)
             return
-        use_depth = self.write_depth_maps
+        use_depth = self.write_depth_maps and spec.dense
         use_normals = self.use_normals
         selection = self._selection()
         target = self._target_views()
@@ -508,8 +510,8 @@ class FeedForwardPanel(lf.ui.Panel):
             if uses_nvidia(settings["backend"], self._hardware or {}):
                 hardware = hardware_report()
                 self._hardware = hardware
-                if settings["backend"] != "loopmap" and hardware.get("supported") is False:
-                    raise RuntimeError(str(hardware["message"]))
+                if problem := hardware_problem(settings["backend"], hardware):
+                    raise RuntimeError(problem)
                 warning = memory_warning(settings, count, hardware)
                 if warning and not overridden:
                     raise RuntimeError("VRAM check changed. Review the memory warning before starting again.")
@@ -869,12 +871,21 @@ class FeedForwardPanel(lf.ui.Panel):
         if changed:
             self.quality = idx
             if idx < 3:
+                lens = self.options.get("hfov")
                 self.options = spec.options(idx)
+                if "hfov" in self.options:
+                    self.options["hfov"] = lens or 0.0  # The lens is a fact, not a quality setting.
                 self._reset_frame_limit()
             else:
                 # LichtFeld only reads default_open when creating a header.
                 # Recreate just this header on explicit selection, never while typing.
                 self._advanced_epoch += 1
+        with ui.column():
+            if "hfov" in self.options:
+                _, self.options["hfov"] = ui.input_float(
+                    "Horizontal field of view (degrees)", self.options["hfov"], 1.0, 5.0, "%.1f"
+                )
+                self._tooltip(ui, "0 estimates the lens from the clip. Enter a known value for the recorded video mode.")
         with ui.column():
             self._draw_frame_limit(ui, spec)
         with ui.column():
@@ -902,6 +913,14 @@ class FeedForwardPanel(lf.ui.Panel):
                 s[key] = val
                 self.quality = 3
 
+        if self.key == "cuvslam":
+            control("tracking_fps", "Tracking rate (FPS)")
+            self._tooltip(ui, "Frames followed between training images. Higher rates help with fast motion.")
+            control("tracking_size", "Tracking size (px)")
+            self._tooltip(ui, "Long side used for tracking. Exported images keep their full size.")
+            control("loop_closure", "Loop closure")
+            self._tooltip(ui, "Corrects drift when the camera returns to a place it has seen.")
+            return
         if self.key in ("lingbot1", "lingbot2"):
             control("keyframe_interval", "Persistent frame interval")
             self._tooltip(ui, "0 selects cache frames automatically. This does not skip training images.")
@@ -1283,6 +1302,10 @@ class FeedForwardPanel(lf.ui.Panel):
             self._memory_override = None
         if self.mixed_video and not 0 < len(self._panorama_clips()) < len(self.mixed_paths):
             return "Add at least one regular video and one stitched 360 video."
+        videos = len(self._sequence_paths()) if self.multi_video else 1
+        if problem := source_problem(self.key, videos, self.panorama,
+                                     self.mask_options["model"] if self.auto_mask else ""):
+            return problem
         if self.auto_mask:
             if self.panorama and self.mask_options["ground_only"] and self.pano_options["pano_bottom"] == 0:
                 return "Add a bottom view or disable bottom-only detection."
@@ -1307,8 +1330,8 @@ class FeedForwardPanel(lf.ui.Panel):
                 return "Frame mismatch. Lower the FPS or raise Maximum frames to match the clip."
         if self._hardware is None or (self._hardware_thread and self._hardware_thread.is_alive()):
             return "Checking GPU memory..."
-        if self.key != "loopmap" and self._hardware.get("supported") is False:
-            return str(self._hardware["message"])
+        if problem := hardware_problem(self.key, self._hardware):
+            return problem
         warning = memory_warning(self.options, self._planned_count(), self._hardware)
         if not warning:
             self._memory_override = None
@@ -1584,7 +1607,10 @@ class FeedForwardPanel(lf.ui.Panel):
                     ui,
                     "Matching completed runs are reused unless this is checked. Different settings get separate folders.",
                 )
-                _, self.write_depth_maps = ui.checkbox("Save training depths", self.write_depth_maps)
+                if spec.dense:
+                    _, self.write_depth_maps = ui.checkbox("Save training depths", self.write_depth_maps)
+                else:
+                    ui.text_wrapped(f"{spec.name} exports sparse points. No training depths are saved.")
                 self._draw_normal_option(ui)
         with ui.column():
             if ui.collapsing_header("Optional camera refinement"):
@@ -1623,6 +1649,10 @@ class FeedForwardPanel(lf.ui.Panel):
                 mode = "constrained" if rig["applied"] else "predicted"
                 detail += (f" | 360 rig {mode}. Mean absolute prediction error (px) "
                            f"fx {fx:.2f}, fy {fy:.2f}, cx {cx:.2f}, cy {cy:.2f}")
+            if omitted := m.get("omitted_images"):
+                detail += f" | {len(omitted)} images left out without a reliable pose"
+            if lens := (m.get("diagnostics") or {}).get("lens"):
+                detail += f" | lens {lens['hfov_degrees']:.1f}° horizontal"
             if stat and stat.get("agreement") is not None:
                 detail += f" | {stat['agreement']:.1%} agreement on visible tests"
             if ba:
@@ -1655,6 +1685,9 @@ class FeedForwardPanel(lf.ui.Panel):
             self._status_changed("Select a source first.", failed=True)
             return
         from ..installer import interpreter
+        if problem := source_problem(self.key, 1, False, self.mask_options["model"]):
+            self._status_changed(problem, failed=True)
+            return
         if not interpreter(self.key).is_file():
             self._status_changed("Install the selected backend's worker in Setup first.", failed=True)
             return
@@ -2042,6 +2075,8 @@ class FeedForwardPanel(lf.ui.Panel):
                 if missing:
                     ui.text_wrapped(
                         f"Allow up to {ESTIMATED_ENV_GIB:g} GiB for packages and {spec.download_bytes / 2**30:.2f} GiB for weights. {RECOMMENDED_FREE_GIB:g} GiB free recommended."
+                        if spec.files else
+                        "No model weights. Windows needs WSL2 with Ubuntu 24.04. The CUDA libraries take a few GiB in Linux."
                     )
                     if acknowledged:
                         self._install_button(ui, missing, hardware)
@@ -2050,7 +2085,10 @@ class FeedForwardPanel(lf.ui.Panel):
                     self._setup_action("logout")
             if not missing and acknowledged:
                 with ui.column():
-                    self._draw_checkpoint(ui, spec)
+                    if spec.files:
+                        self._draw_checkpoint(ui, spec)
+                    elif self._setup_button(ui, "Go to Reconstruct", "success"):
+                        self._select_tab("Reconstruct")
             if self._busy():
                 return
             with ui.column():
@@ -2059,7 +2097,9 @@ class FeedForwardPanel(lf.ui.Panel):
                 self._draw_hardware(ui, hardware)
                 ui.text_wrapped(
                     "LoopMap selects the compute device automatically. CPU inference can be slow."
-                    if spec.key == "loopmap" else f"NVIDIA CUDA with native BF16. Minimum {MINIMUM_VRAM_GIB:g} GiB VRAM. Recommended 16 GiB."
+                    if spec.key == "loopmap" else
+                    "cuVSLAM needs an NVIDIA GPU. On Windows it runs in WSL2 with the normal Windows driver."
+                    if spec.key == "cuvslam" else f"NVIDIA CUDA with native BF16. Minimum {MINIMUM_VRAM_GIB:g} GiB VRAM. Recommended 16 GiB."
                 )
             with ui.column():
                 ui.spacing()
@@ -2089,6 +2129,9 @@ class FeedForwardPanel(lf.ui.Panel):
 
         if self.key == "loopmap" and hardware.get("supported") is not True:
             hardware = dict(hardware, supported=None, message="LoopMap checks available devices in its worker.")
+        elif self.key == "cuvslam" and hardware.get("supported") is False:
+            problem = hardware_problem(self.key, hardware)
+            hardware = dict(hardware, message=problem or "NVIDIA GPU found.", supported=False if problem else None)
         total = hardware.get("total_vram_gib")
         free = hardware.get("free_vram_gib")
         with ui.column():
@@ -2120,7 +2163,7 @@ class FeedForwardPanel(lf.ui.Panel):
             row.enabled = (
                 not self._busy()
                 and (self._storage is None or bool(self._storage["package_sufficient"]))
-                and (self.key == "loopmap" or hardware is None or hardware.get("supported") is not False)
+                and not hardware_problem(self.key, hardware)
             )
             if self._button(
                 row, "Install Dependencies" if missing else "Repair Dependencies", full_width=True

@@ -117,6 +117,35 @@ computer for offline work or start **Extract, Reconstruct & Load** in
 LingBot 1 uses the balanced streaming weights. LingBot 2 uses the public
 causal model without global loop correction.
 
+### cuVSLAM on Windows
+
+NVIDIA publishes cuVSLAM for Linux only. On Windows FeedForward runs it in
+WSL2 and keeps everything else on the Windows side.
+
+1. Open PowerShell as administrator, run `wsl --install -d Ubuntu-24.04` and
+   restart Windows. Open Ubuntu once to create your Linux user.
+2. Keep the normal Windows NVIDIA driver up to date. Do not install a
+   separate NVIDIA driver inside Linux.
+3. In **Setup**, choose **Method > Visual SLAM** and **Install Dependencies**.
+   FeedForward downloads the pinned wheel, verifies its SHA-256 and copies it
+   with the CUDA libraries to `~/.local/share/feedforward` in Ubuntu.
+
+Driver 580 or newer uses the CUDA 13 wheel, which RTX 50 cards need. Older
+drivers use CUDA 12. If you have several distributions, Ubuntu-24.04 is
+preferred. Set `FEEDFORWARD_WSL_DISTRO` to choose another one. Ubuntu 22.04
+also works. On Linux the same steps run directly without WSL.
+
+**Lens.** Leave **Horizontal field of view** at 0 to estimate it from the clip.
+Enter the value for your recording mode if the estimate fails or looks wrong.
+The export assumes a pinhole camera, so correct GoPro or other wide-angle
+distortion before importing the video.
+
+**Lost tracking.** Fast turns, blur or blank walls can interrupt tracking. The
+scale can change afterwards, so FeedForward keeps the longest continuous
+stretch and reports how many images it left out.
+
+To remove the Linux files, delete `~/.local/share/feedforward` in Ubuntu.
+
 ### Sign in with a browser
 
 For **LoopMap** or **VGGT-Omega**, if your username already appears, skip
@@ -501,6 +530,7 @@ frame limit. Set any manual frame limit after selecting the preset.
 | LingBot 2 | 320 / 1200 / 1200 | 96 / 320 / 512 persistent frames, compact BF16 weights on Fast |
 | VGGT-Omega | 32 / 64 / 88 | 384 or 512 long side, or balanced 512 pixel budget |
 | LoopMap | 48 / 120 / 240 | 2 / 8 / 16 passes, 384 or 512 long side, adaptive cutoff |
+| cuVSLAM | 300 / 600 / 1200 | 15 / 30 / 60 FPS tracking at 640 / 960 / 1280 long side |
 
 Under **Maximum processed frames**, choose **Automatic** to match video coverage or **Custom** for a manual budget. Editing inference
 options selects **Custom**. Both LingBot integrations require eight usable

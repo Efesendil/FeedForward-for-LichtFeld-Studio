@@ -78,6 +78,9 @@ class Spec:
     gated: bool = False
     confidence: bool = True
     method: str = "Feed-forward"
+    torch: bool = True  # False runs a native tracker instead of a PyTorch checkpoint.
+    dense: bool = True  # False exports sparse landmarks and no training depth maps.
+    homepage: str = ""
 
     @property
     def filename(self):
@@ -100,10 +103,12 @@ class Spec:
 
     @property
     def card(self):
-        return "https://huggingface.co/" + self.hub
+        return self.homepage or "https://huggingface.co/" + self.hub
 
     @property
     def imports(self):
+        if not self.torch:
+            return ["numpy", "scipy", "PIL", "cv2", "pycolmap"]
         modules = [
             "torch",
             "numpy",
@@ -244,12 +249,41 @@ MODELS = {
             confidence=False,
             method="Iterative",
         ),
+        Spec(
+            "cuvslam",
+            "cuVSLAM",
+            "NVIDIA visual SLAM. Follows a single video at full rate with loop closure and exports camera poses with a sparse seed cloud. Runs in WSL2 on Windows.",
+            "nvidia-isaac/cuVSLAM",
+            "51631ba358ea51262342f9ae649820d639363eb9",
+            "",
+            "v17.0.1",
+            (),
+            "https://github.com/nvidia-isaac/cuVSLAM/blob/v17.0.1/LICENSE",
+            "Use only on NVIDIA platforms. Commercial use is allowed. NVIDIA claims no ownership of outputs.",
+            "cuvslam",
+            "NVIDIA Community License",
+            8,
+            (300, 600, 1200),
+            dict(
+                tracking_fps=(15, 30, 60),
+                tracking_size=(640, 960, 1280),
+                loop_closure=(True, True, True),
+                hfov=(0.0, 0.0, 0.0),
+            ),
+            confidence=False,
+            method="Visual SLAM",
+            torch=False,
+            dense=False,
+            homepage="https://github.com/nvidia-isaac/cuVSLAM",
+        ),
     )
 }
 
 
 def estimate_gib(s, count):
     """Planning estimates only. Meta slopes approximate published 624x416 peaks."""
+    if s["backend"] == "cuvslam":
+        return 2.0  # Frames stream through. Memory does not grow with the image count.
     n = count * (s.get("resolution", 512) / 512) ** 2
     if s["backend"] == "omega":
         return 6 + n * (0.075 if s["autocast"] else 0.15)
@@ -262,10 +296,33 @@ def estimate_gib(s, count):
     return (9 if s["compact_weights"] else 11) + min(count, 72) * 0.045
 
 
+def source_problem(key, videos, panorama, mask_model=""):
+    """Limits that follow from tracking one moving camera."""
+    if key != "cuvslam":
+        return ""
+    if panorama:
+        return "cuVSLAM does not support 360 or mixed videos. Choose LoopMap or another model."
+    if videos > 1:
+        return "cuVSLAM tracks one continuous video. Choose Single video or another model."
+    if mask_model == "sam":
+        return "Detailed masking needs a PyTorch model. Choose Lightweight or Balanced masking with cuVSLAM."
+    return ""
+
+
 def validate(s):
     if s["backend"] == "loopmap" and s.get("accelerate", "auto") not in LOOPMAP_ACCELERATION:
         raise ValueError("Unknown LoopMap acceleration preset.")
     spec = MODELS[s["backend"]]
+    source = s.get("input_path")
+    problem = source_problem(spec.key, len(source) if isinstance(source, list) else 1, s.get("panorama"),
+                             (s.get("auto_mask") or {}).get("model", ""))
+    if problem:
+        raise ValueError(problem)
+    if spec.key == "cuvslam":
+        if not 5 <= s["tracking_fps"] <= 240 or not 320 <= s["tracking_size"] <= 3840:
+            raise ValueError("Use a tracking rate from 5 to 240 FPS and a tracking size from 320 to 3840 pixels.")
+        if s["hfov"] and not 10 <= s["hfov"] <= 150:
+            raise ValueError("Use a horizontal field of view from 10 to 150 degrees, or 0 to estimate it.")
     if not s.get("input_is_images") and not 0.1 <= s.get("fps", 3.0) <= 60:
         raise ValueError("Choose a custom frame rate between 0.1 and 60 FPS.")
     if s.get("panorama"):

@@ -24,15 +24,19 @@ def bootstrap():
 def check(key, refine):
     import importlib
     from feedforward.backends import MODELS
-    import torch
 
-    from feedforward.compute import select
+    if MODELS[key].torch:
+        import torch
+        from feedforward.compute import select
 
-    target = select(torch, key)
+        target = select(torch, key)
     for module in MODELS[key].imports + (["pycolmap"] if refine else []):
         importlib.import_module(module)
     importlib.import_module("feedforward.backends." + key).check_imports()
-    print(MODELS[key].name, torch.__version__, target, "ready")
+    if MODELS[key].torch:
+        print(MODELS[key].name, torch.__version__, target, "ready")
+    else:
+        print(MODELS[key].name, "ready")
 
 
 def main():
