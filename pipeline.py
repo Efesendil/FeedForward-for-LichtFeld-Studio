@@ -34,7 +34,12 @@ def signature(s):
         values = s[key] if key == "input_path" and isinstance(s[key], list) else [s[key]]
         for value in values:
             p = Path(value).expanduser()
-            items = sorted(f for f in p.iterdir() if f.suffix.lower() in IMAGE_EXTENSIONS) if p.is_dir() else [p]
+            if key == "input_path" and s.get("recording"):
+                from .recording import fingerprint_files
+
+                items = fingerprint_files(p)  # Calibration, timestamps and IMU data. Images are listed there.
+            else:
+                items = sorted(f for f in p.iterdir() if f.suffix.lower() in IMAGE_EXTENSIONS) if p.is_dir() else [p]
             for item in items:
                 stat = item.stat()
                 files.append((str(item.resolve()), stat.st_size, stat.st_mtime_ns))
@@ -52,6 +57,7 @@ def signature(s):
 PUBLIC_SETTINGS = frozenset("""
 backend input_is_images max_frames fresh adaptive stride support voxel outliers tolerance refine
 offline fps blur_filter blur_threshold point_budget conf_threshold geometry_preset write_depth_maps auto_level
+recording camera_setup use_imu
 """.split())
 
 
@@ -221,7 +227,7 @@ def run_pipeline(settings, cancel, progress: Progress, *, staging=None, memory_p
 
     start = monotonic()
     validate(settings)
-    if not MODELS[settings["backend"]].dense:
+    if not MODELS[settings["backend"]].dense and settings.get("camera_setup") != "rgbd":
         settings = dict(settings, write_depth_maps=False)
     if settings.get("auto_mask"):
         from .masking import metadata, validate as validate_masks
@@ -247,6 +253,10 @@ def run_pipeline(settings, cancel, progress: Progress, *, staging=None, memory_p
     parent.mkdir(parents=True, exist_ok=True)
     fingerprint = signature(settings)
     name = first.name if settings["input_is_images"] else first.stem
+    if settings.get("recording"):
+        folder = first.resolve()
+        name = folder.parent.name if folder.name == "mav0" else folder.name
+        name += f"_{settings['camera_setup']}{'_imu' if settings['use_imu'] else ''}"
     if isinstance(source, list) and (not panoramic or len(source) > 1):
         name += f"_combined_{len(source)}_clips"
     if panoramic:
@@ -264,6 +274,10 @@ def run_pipeline(settings, cancel, progress: Progress, *, staging=None, memory_p
         clips = [] if panoramic else None
         count = settings["pano_views_per_frame"] if panoramic else 1
         minimum = (spec.minimum + count - 1) // count
+        if settings.get("recording"):
+            from .recording import stage_images
+
+            source = stage_images(settings, stage / "recording", cancel, progress)
         frames = extract_frames(
             source,
             stage / ("panoramas" if panoramic else "images"),
@@ -280,6 +294,10 @@ def run_pipeline(settings, cancel, progress: Progress, *, staging=None, memory_p
             cancel=cancel,
             progress=(lambda f, m: progress(f * 0.8, m)) if panoramic else progress,
         )
+        if settings.get("recording"):
+            import shutil
+
+            shutil.rmtree(stage / "recording")
         if cancel.is_set():
             raise InterruptedError()
         public_keys = PUBLIC_SETTINGS.union(spec.profiles)

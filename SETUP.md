@@ -146,6 +146,35 @@ stretch and reports how many images it left out.
 
 To remove the Linux files, delete `~/.local/share/feedforward` in Ubuntu.
 
+### Sensor recordings
+
+cuVSLAM reads calibrated recordings in the [EuRoC](https://projects.asl.ethz.ch/datasets/euroc-mav/)
+folder layout. Select the folder that contains `cam0`, or its parent if it is named `mav0`.
+
+```text
+recording/
+  cam0/    sensor.yaml  data.csv  data/*.png   always
+  cam1/    sensor.yaml  data.csv  data/*.png   stereo
+  depth0/  sensor.yaml  data.csv  data/*.png   RGB-D, 16-bit, aligned to cam0
+  imu0/    sensor.yaml  data.csv               Use IMU
+```
+
+| File | Contents |
+| --- | --- |
+| Camera `data.csv` | Timestamp in nanoseconds, image file name |
+| IMU `data.csv` | Timestamp in nanoseconds, gyro x y z in rad/s, accelerometer x y z in m/s² including gravity |
+| Camera `sensor.yaml` | `T_BS`, `resolution`, `intrinsics` (fu, fv, cu, cv), `distortion_model` (radial-tangential, equidistant or none), `distortion_coefficients` |
+| `depth0/sensor.yaml` | `depth_scale`, the pixel value of one meter, often 1000 |
+| `imu0/sensor.yaml` | `T_BS`, `rate_hz`, `gyroscope_noise_density`, `gyroscope_random_walk`, `accelerometer_noise_density`, `accelerometer_random_walk` |
+
+`T_BS` is the 4 x 4 pose of the sensor in the shared body frame. All sensors
+need the same clock. Stereo pairs must match within 1 ms. Record the IMU at
+100 Hz or more, ideally 200 Hz. Poor calibration or timing makes results worse
+than leaving the IMU off.
+
+For **Monocular with IMU**, record at least 10 to 20 seconds and vary your speed
+and direction. Constant motion carries no scale information.
+
 ### Sign in with a browser
 
 For **LoopMap** or **VGGT-Omega**, if your username already appears, skip

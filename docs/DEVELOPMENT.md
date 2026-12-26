@@ -80,6 +80,15 @@ started before the first training image. `get_all_slam_poses` supplies poses
 corrected by loop closures. Landmarks are in the current camera frame, so their
 Z is camera-Z depth. Those that miss their own observation by over 3 px are dropped.
 
+`recording.py` reads and undistorts EuRoC-style recordings. cam0 is the rig
+origin. The mode is Multicamera or Inertial for stereo, RGBD or Multisensor for
+RGB-D. IMU samples are interleaved with frames in time order and the lead-in is
+skipped when the IMU is fused, because reversed motion would contradict it.
+`imu_alignment.py` handles monocular recordings. It preintegrates the IMU over
+0.4 second windows, then solves gyro bias, gravity, accelerometer bias, velocities
+and scale. It refuses a scale with over 10 percent standard error. `Result.up`
+carries measured gravity to the exporter.
+
 `tests/test_cuvslam.py` replaces NVIDIA's library with a stand-in that knows
 the true poses. It verifies the protocol, coordinates and export, not tracking quality.
 

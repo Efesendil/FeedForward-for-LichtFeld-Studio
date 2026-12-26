@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0 (2026-12-26)
+
+- New source **Sensor recording (stereo, RGB-D, IMU)** for cuVSLAM. It reads
+  calibrated recordings in the EuRoC folder layout, with a **Camera setup**
+  menu for Monocular, Stereo or RGB-D and a **Use IMU** option for each.
+- Stereo and RGB-D fuse the IMU during tracking. Monocular tracks from images
+  and then uses the IMU to recover real-world scale and gravity.
+- Lens distortion is removed before tracking and export. RGB-D recordings
+  export their measured depth for the seed cloud and training.
+- Cameras are leveled with measured gravity when an IMU is used.
+
 ## 1.4.0 (2026-12-26)
 
 This release is from a fork. It adds one reconstruction method. The four

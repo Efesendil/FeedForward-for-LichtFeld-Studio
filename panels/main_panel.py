@@ -19,7 +19,7 @@ from typing import Any
 
 import lichtfeld as lf
 
-from .. import licensing, masking, mask_models
+from .. import licensing, masking, mask_models, recording as recordings
 from ..panorama import DEFAULTS as PANORAMA_DEFAULTS, POLE_FOV, validate_panorama, view_count
 from ..privacy import redact
 from ..backends import CheckpointRequired, LOOPMAP_ACCELERATION, MODELS, QUALITY, Progress, estimate_gib, source_problem, validate
@@ -210,6 +210,12 @@ class FeedForwardPanel(lf.ui.Panel):
         self.output_dir = str(previous if previous.is_dir() else Path.home() / "FeedForward_Output")
         self.dataset_path = ""
         self.use_image_dir = False
+        # A recording is an image folder with calibration. Only cuVSLAM reads it.
+        self.recording = False
+        self.recording_dir = ""
+        self.camera_setup = "stereo"
+        self.use_imu = True
+        self.recording_fps = 3.0
         self.force_new_dataset = False
         self.key, self._last_model = _model_selection()
         self.quality = 1
@@ -402,7 +408,7 @@ class FeedForwardPanel(lf.ui.Panel):
             self._select_tab("Setup")
             self._status_changed("Complete model setup first. Your reconstruction settings are preserved.")
             return
-        source = self.image_dir.strip() if self.use_image_dir else self._video_source()
+        source = self._source_folder().strip() if self.use_image_dir else self._video_source()
         output = self.output_dir.strip()
         if not source or not output:
             self._status_changed("Choose your input and an output folder.", failed=True)
@@ -447,7 +453,7 @@ class FeedForwardPanel(lf.ui.Panel):
             "checkpoint": self.local_checkpoint.strip(),
             "config": self.local_config.strip(),
             "offline": self.offline,
-            "fps": 3.0 if self.use_image_dir else self.fps,
+            "fps": self.recording_fps if self.recording else 3.0 if self.use_image_dir else self.fps,
             "blur_filter": self.blur_filter,
             "blur_threshold": self.blur_threshold,
             "point_budget": self.point_budget,
@@ -456,6 +462,8 @@ class FeedForwardPanel(lf.ui.Panel):
             "write_depth_maps": self.write_depth_maps,
             "auto_level": self.auto_level,
         }
+        if self.recording:
+            settings.update(recording=True, camera_setup=self.camera_setup, use_imu=self.use_imu)
         if self.panorama:
             settings.update(self._panorama_settings())
         if self.auto_mask:
@@ -466,7 +474,7 @@ class FeedForwardPanel(lf.ui.Panel):
         except (ValueError, OSError) as exc:
             self._status_changed(str(exc), failed=True)
             return
-        use_depth = self.write_depth_maps and spec.dense
+        use_depth = self.write_depth_maps and self._exports_depth(spec)
         use_normals = self.use_normals
         selection = self._selection()
         target = self._target_views()
@@ -881,7 +889,7 @@ class FeedForwardPanel(lf.ui.Panel):
                 # Recreate just this header on explicit selection, never while typing.
                 self._advanced_epoch += 1
         with ui.column():
-            if "hfov" in self.options:
+            if "hfov" in self.options and not self.recording:
                 _, self.options["hfov"] = ui.input_float(
                     "Horizontal field of view (degrees)", self.options["hfov"], 1.0, 5.0, "%.1f"
                 )
@@ -1021,6 +1029,29 @@ class FeedForwardPanel(lf.ui.Panel):
 
     def _view_multiplier(self):
         return max(1, view_count(self.pano_options)) if self.panorama else 1
+
+    def _source_folder(self):
+        return self.recording_dir if self.recording else self.image_dir
+
+    def _exports_depth(self, spec):
+        return spec.dense or (self.recording and self.camera_setup == "rgbd")
+
+    def _draw_recording(self, ui):
+        _, self.recording_dir = ui.path_input("Recording folder", self.recording_dir, folder_mode=True)
+        self._tooltip(ui, "EuRoC layout: cam0, plus cam1 for stereo, depth0 for RGB-D and imu0 for the IMU.")
+        setups = recordings.SETUPS
+        changed, index = ui.combo("Camera setup", setups.index(self.camera_setup), [recordings.LABELS[s] for s in setups])
+        if changed and 0 <= index < len(setups):
+            self.camera_setup = setups[index]
+        _, self.use_imu = ui.checkbox("Use IMU", self.use_imu)
+        with ui.column():
+            if self.use_imu and self.camera_setup == "mono":
+                ui.text_wrapped("The IMU sets real-world scale and gravity after tracking. It does not help tracking itself. "
+                                "Vary speed and direction while recording.")
+            elif self.use_imu:
+                ui.text_wrapped("cuVSLAM uses the IMU during tracking."
+                                + (" RGB-D with IMU is experimental in cuVSLAM." if self.camera_setup == "rgbd" else ""))
+        _, self.recording_fps = ui.input_float("Training images per second", self.recording_fps, 0.5, 1.0, "%.1f")
 
     def _draw_single_source(self, ui):
         folder = self.use_image_dir
@@ -1290,7 +1321,7 @@ class FeedForwardPanel(lf.ui.Panel):
         return budget + pano_count * (multiplier - 1)
 
     def _memory_key(self):
-        return (self.image_dir if self.use_image_dir else self._video_source(), self.use_image_dir,
+        return (self._source_folder() if self.use_image_dir else self._video_source(), self.use_image_dir,
                 self._target_views(), self.coverage, self.fps, self.adaptive, self.quality,
                 tuple(self.options.items()), self.refine, self.point_budget, self.write_depth_maps,
                 self.blur_filter, self.blur_threshold, self._hardware,
@@ -1306,6 +1337,8 @@ class FeedForwardPanel(lf.ui.Panel):
         if problem := source_problem(self.key, videos, self.panorama,
                                      self.mask_options["model"] if self.auto_mask else ""):
             return problem
+        if self.recording and self.key != "cuvslam":
+            return "Sensor recordings need cuVSLAM. Choose Method > Visual SLAM."
         if self.auto_mask:
             if self.panorama and self.mask_options["ground_only"] and self.pano_options["pano_bottom"] == 0:
                 return "Add a bottom view or disable bottom-only detection."
@@ -1491,13 +1524,15 @@ class FeedForwardPanel(lf.ui.Panel):
         return not block
 
     def _draw_source(self, ui):
-        current = 4 if self.use_image_dir else 3 if self.mixed_video else 2 if self.panorama else 1 if self.multi_video else 0
+        current = 5 if self.recording else 4 if self.use_image_dir else 3 if self.mixed_video else 2 if self.panorama else 1 if self.multi_video else 0
         _, kind = ui.combo("Source", current,
-                           ["Single video", "Multiple videos", "360 videos", "Mixed videos (regular + 360)", "Image folder"])
+                           ["Single video", "Multiple videos", "360 videos", "Mixed videos (regular + 360)", "Image folder",
+                            "Sensor recording (stereo, RGB-D, IMU)"])
         self.mixed_video = kind == 3
         self.panorama = kind in (2, 3)
         self.multi_video = kind in (1, 2, 3)
-        self.use_image_dir = kind == 4
+        self.use_image_dir = kind in (4, 5)
+        self.recording = kind == 5
         if kind != current:
             self.auto_mask = self._mask_expanded = self.panorama
             self._mask_epoch += 1
@@ -1505,7 +1540,9 @@ class FeedForwardPanel(lf.ui.Panel):
         with ui.column():
             # Keep the coverage controls in a stable slot when a picker changes height.
             with ui.column():
-                if self.multi_video:
+                if self.recording:
+                    self._draw_recording(ui)
+                elif self.multi_video:
                     self._draw_video_sequence(ui)
                 else:
                     self._draw_single_source(ui)
@@ -1607,7 +1644,7 @@ class FeedForwardPanel(lf.ui.Panel):
                     ui,
                     "Matching completed runs are reused unless this is checked. Different settings get separate folders.",
                 )
-                if spec.dense:
+                if self._exports_depth(spec):
                     _, self.write_depth_maps = ui.checkbox("Save training depths", self.write_depth_maps)
                 else:
                     ui.text_wrapped(f"{spec.name} exports sparse points. No training depths are saved.")
@@ -1653,6 +1690,13 @@ class FeedForwardPanel(lf.ui.Panel):
                 detail += f" | {len(omitted)} images left out without a reliable pose"
             if lens := (m.get("diagnostics") or {}).get("lens"):
                 detail += f" | lens {lens['hfov_degrees']:.1f}° horizontal"
+            if (imu := (m.get("diagnostics") or {}).get("imu")) and imu.get("applied"):
+                detail += " | IMU used"
+            if m.get("scale") == "metric":
+                detail += " | metric scale"
+            for note in (m.get("diagnostics") or {}).get("notes", []):
+                if note.startswith("IMU not applied"):
+                    detail += " | " + note
             if stat and stat.get("agreement") is not None:
                 detail += f" | {stat['agreement']:.1%} agreement on visible tests"
             if ba:
@@ -1676,6 +1720,9 @@ class FeedForwardPanel(lf.ui.Panel):
         if existing:
             source = str(_dataset_root(Path(self.dataset_path).expanduser()).resolve()) if self.dataset_path else ""
         elif self.use_image_dir:
+            if self.recording:
+                self._status_changed("Mask preview is not available for sensor recordings.", failed=True)
+                return
             source = self.image_dir.strip()
         else:
             source = self._video_source()

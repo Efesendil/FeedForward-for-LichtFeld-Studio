@@ -126,6 +126,22 @@ no model weights to download and no image count limit from VRAM.
 - **Output**: poses, one pinhole camera and a sparse seed cloud. Scale is relative.
 - **Windows** needs WSL2 with Ubuntu 24.04. See [cuVSLAM setup](SETUP.md#cuvslam-on-windows).
 
+#### Stereo, RGB-D and IMU
+
+Choose the source **Sensor recording (stereo, RGB-D, IMU)**, pick the camera
+setup and turn **Use IMU** on or off.
+
+| Camera setup | With IMU | Scale |
+| --- | --- | --- |
+| Stereo | cuVSLAM fuses it during tracking | Meters, with or without IMU |
+| RGB-D | cuVSLAM fuses it during tracking. NVIDIA calls this mode experimental | Meters, with or without IMU |
+| Monocular | Applied after tracking for scale and gravity. Does not make tracking more robust | Meters with IMU, relative without |
+
+cuVSLAM cannot fuse an IMU with a single camera without depth, so FeedForward
+aligns the finished monocular path to the IMU instead. If the recording has too
+little acceleration, it says so and keeps relative scale. Phone and GoPro videos
+need converting to a calibrated recording first. See the [recording format](SETUP.md#sensor-recordings).
+
 **Status** · Experimental. The export path is covered by automated tests
 against a stand-in for NVIDIA's library. Tracking with the real library on a
 GPU has not been validated yet.

@@ -1,6 +1,6 @@
 [project]
 name = "FeedForward"
-version = "1.4.0"
+version = "1.5.0"
 description = "FeedForward for LichtFeld Studio. Neural reconstruction and NVIDIA cuVSLAM camera tracking to COLMAP."
 license = "GPL-3.0-or-later"
 authors = [{ name = "Joshua Trapani (Draftmode25)" }]

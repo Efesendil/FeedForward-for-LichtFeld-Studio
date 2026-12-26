@@ -49,7 +49,10 @@ def _camera_up_level_rotation(records) -> np.ndarray:
     if not ups:
         raise ValueError("Cannot auto-level: backend did not return valid camera rotations.")
 
-    up = np.median(np.stack(ups), axis=0)
+    return _up_level_rotation(np.median(np.stack(ups), axis=0))
+
+
+def _up_level_rotation(up) -> np.ndarray:
     length = float(np.linalg.norm(up))
     if not np.isfinite(length) or length < 1e-6:
         raise ValueError("Cannot auto-level: camera up directions disagree too strongly.")
@@ -274,7 +277,12 @@ def export_colmap(output, result, settings, cancel, progress, metrics):
         progress(0.86, "Checking 360 sky and ground depths against overlapping side views")
         metrics["pole_depth_alignment"] = align_pole_depths(rig_views, group_size, cancel, sides=settings["pano_count"])
     # Sky and ground cameras have horizontal image-up axes. Level from side views only.
-    level = _camera_up_level_rotation(level_views) if settings.get("auto_level", True) else np.eye(3)
+    if not settings.get("auto_level", True):
+        level = np.eye(3)
+    elif result.up is not None:
+        level = _up_level_rotation(np.asarray(result.up, dtype=np.float64))
+    else:
+        level = _camera_up_level_rotation(level_views)
     budget = settings["point_budget"]
     support = settings.get("support", 0)
     mixed_support = support and "panorama_clips" in settings

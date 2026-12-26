@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: 2026 FeedForward contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Monocular NVIDIA cuVSLAM. Tracks the source video and exports poses for the training images.
+"""NVIDIA cuVSLAM. Tracks a video or a calibrated sensor recording and exports the training images.
 
 The tracker needs small motions between frames, so it follows the video at
 its own rate. Only the sampled training images reach the dataset. cuVSLAM
 gives sparse landmarks, which are stored as sparse depth and become the seed cloud.
+RGB-D recordings use their measured depth instead.
 """
 
 from collections import Counter
@@ -24,6 +25,9 @@ from . import MODELS, Result, View
 from .geometry import image_size, resize
 
 FRAME = struct.Struct("<qi")
+IMU = struct.Struct("<6d")
+IMU_TAG = -2
+LEAD_TAG = -3  # Host only. Sent to the tracker as an ordinary frame.
 SECOND = 1_000_000_000
 LEAD_SECONDS = 2.0
 LEAD_FRAMES = 60
@@ -238,7 +242,7 @@ def with_lead_in(source):
         head.append(item)
     origin = head[-1][0] + 1 / 30
     for seconds, _, image in reversed(head[1:]):
-        yield origin - seconds, -1, image
+        yield origin - seconds, LEAD_TAG, image
     for item in head:
         yield origin + item[0], item[1], item[2]
     if rest is not None:
@@ -259,7 +263,7 @@ def select_views(reply, count):
     return views
 
 
-def make_views(selected, frames, size, focal):
+def make_views(selected, frames, size, K, measured=None):
     # Each landmark seeds one point, from its last and most refined training view.
     newest = {}
     for position, view in enumerate(selected):
@@ -272,9 +276,8 @@ def make_views(selected, frames, size, focal):
         grid = tracking_size(full, GRID)
         to_grid = resize(grid[0] / full[0], grid[1] / full[1])
         from_track = to_grid @ np.linalg.inv(resize(size[0] / full[0], size[1] / full[1]))
-        K = np.array([[focal, 0, (full[0] - 1) / 2], [0, focal, (full[1] - 1) / 2], [0, 0, 1.0]])
-        depth = np.zeros(grid[::-1], np.float32)
-        points = np.array([p[1:] for p in view["points"] if newest[p[0]] == position], float).reshape(-1, 3)
+        depth = np.zeros(grid[::-1], np.float32) if measured is None else measured(view["index"], to_grid, grid)
+        points = [] if measured else np.array([p[1:] for p in view["points"] if newest[p[0]] == position], float).reshape(-1, 3)
         if len(points):
             x = np.floor(points[:, 0] * from_track[0, 0] + from_track[0, 2] + 0.5).astype(int)
             y = np.floor(points[:, 1] * from_track[1, 1] + from_track[1, 2] + 0.5).astype(int)
@@ -289,32 +292,9 @@ def make_views(selected, frames, size, focal):
     return views
 
 
-def reconstruct(frames, settings, cancel, progress):
-    spec = MODELS["cuvslam"]
-    full = image_size(frames[0])
-    if any(image_size(p) != full for p in frames):
-        raise ValueError("cuVSLAM needs images from one camera at one resolution and orientation.")
-    if settings["hfov"]:
-        focal, lens = focal_from_fov(full[0], settings["hfov"]), dict(method="Field of view")
-    else:
-        focal, lens = calibrate(frames, cancel, progress)
-    fov = math.degrees(2 * math.atan(full[0] / (2 * focal)))
-    lens.update(focal_px=focal, hfov_degrees=fov)
-    size = tracking_size(full, settings["tracking_size"])
-    to_track = resize(size[0] / full[0], size[1] / full[1])
-    center = to_track @ [(full[0] - 1) / 2, (full[1] - 1) / 2, 1]
-    notes = []
-    if settings["input_is_images"]:
-        source = image_frames(frames, size)
-    else:
-        video = settings["input_path"]
-        video = Path(video[0] if isinstance(video, list) else video).expanduser()
-        source = video_frames(video, frames, settings["_source_ids"], size, settings["tracking_fps"], notes)
-    progress(0.32, f"Starting cuVSLAM. Horizontal field of view {fov:.1f} degrees.")
-    session = Session(dict(
-        size=size, focal=[focal * to_track[0, 0], focal * to_track[1, 1]], principal=center[:2].tolist(),
-        loop_closure=settings["loop_closure"],
-    ), cancel)
+def follow(source, job, frames, cancel, progress):
+    """Stream frames and IMU samples to the tracker. Returns its reply and the send time of each forward frame."""
+    session, sent = Session(job, cancel), {}
     try:
         session.wait("ready")
         done = 0
@@ -323,30 +303,193 @@ def reconstruct(frames, settings, cancel, progress):
             progress(0.34 + 0.44 * done / len(frames),
                      f"Tracking. {done}/{len(frames)} training images, {session.tracked} frames processed")
 
-        previous = -1
-        for number, (seconds, index, image) in enumerate(with_lead_in(source)):
+        previous = number = -1
+        for seconds, tag, payload in source:
             if cancel.is_set():
                 raise InterruptedError()
             stamp = max(previous + 1, round(seconds * SECOND))
             previous = stamp
-            session.write(FRAME.pack(stamp, index) + np.ascontiguousarray(image).tobytes())
-            done += index >= 0
+            if tag == IMU_TAG:
+                session.write(FRAME.pack(stamp, IMU_TAG) + IMU.pack(*payload))
+                continue
+            images = payload if isinstance(payload, (list, tuple)) else (payload,)
+            session.write(FRAME.pack(stamp, max(tag, -1)) + b"".join(np.ascontiguousarray(i).tobytes() for i in images))
+            if tag != LEAD_TAG:
+                sent[stamp] = seconds
+            number += 1
+            done += tag >= 0
             while session.poll():
                 pass
             if number % 15 == 0:
                 report()
         session.write(FRAME.pack(-1, -1), flush=True)
-        reply = session.wait("result", report)
+        return session.wait("result", report), sent
     finally:
         session.close()
+
+
+def camera_job(K, full, size, rig_from_camera=None):
+    scaled = resize(size[0] / full[0], size[1] / full[1]) @ K
+    return dict(focal=[scaled[0, 0], scaled[1, 1]], principal=[scaled[0, 2], scaled[1, 2]],
+                rig_from_camera=(np.eye(4) if rig_from_camera is None else rig_from_camera).tolist())
+
+
+def finish(reply, frames, notes, progress):
+    minimum = MODELS["cuvslam"].minimum
     selected = select_views(reply, len(frames))
-    if len(selected) < spec.minimum:
+    if len(selected) < minimum:
         raise RuntimeError(f"cuVSLAM tracked only {len(selected)} of {len(frames)} training images. Use steady footage "
-                           "with sideways motion and texture, or check the horizontal field of view.")
+                           "with sideways motion and texture, or check the lens and calibration.")
     if len(selected) < len(frames):
         notes.append(f"Left out {len(frames) - len(selected)} of {len(frames)} images without a reliable pose.")
     progress(0.80, f"cuVSLAM placed {len(selected)} of {len(frames)} images")
-    return Result(make_views(selected, frames, size, focal), dict(
+    return selected
+
+
+def reconstruct(frames, settings, cancel, progress):
+    full = image_size(frames[0])
+    if any(image_size(p) != full for p in frames):
+        raise ValueError("cuVSLAM needs images from one camera at one resolution and orientation.")
+    size = tracking_size(full, settings["tracking_size"])
+    if settings.get("recording"):
+        return reconstruct_recording(frames, settings, full, size, cancel, progress)
+    if settings["hfov"]:
+        focal, lens = focal_from_fov(full[0], settings["hfov"]), dict(method="Field of view")
+    else:
+        focal, lens = calibrate(frames, cancel, progress)
+    fov = math.degrees(2 * math.atan(full[0] / (2 * focal)))
+    lens.update(focal_px=focal, hfov_degrees=fov)
+    K = np.array([[focal, 0, (full[0] - 1) / 2], [0, focal, (full[1] - 1) / 2], [0, 0, 1.0]])
+    notes = []
+    if settings["input_is_images"]:
+        source = image_frames(frames, size)
+    else:
+        video = settings["input_path"]
+        video = Path(video[0] if isinstance(video, list) else video).expanduser()
+        source = video_frames(video, frames, settings["_source_ids"], size, settings["tracking_fps"], notes)
+    progress(0.32, f"Starting cuVSLAM. Horizontal field of view {fov:.1f} degrees.")
+    job = dict(setup="mono", size=size, cameras=[camera_job(K, full, size)], loop_closure=settings["loop_closure"])
+    reply, _ = follow(with_lead_in(source), job, frames, cancel, progress)
+    selected = finish(reply, frames, notes, progress)
+    return Result(make_views(selected, frames, size, K), dict(
         cuvslam=reply["version"], lens=lens, tracking_size=list(size), frames_tracked=reply["frames"],
         tracking_segments=reply["segments"], loop_closures=reply["loop_closures"], notes=notes,
     ))
+
+
+def sample_depth(image, to_target, target):
+    """Nearest depth samples on another pixel grid. Interpolating would invent surfaces at edges."""
+    import cv2
+
+    inverse = np.linalg.inv(to_target)
+    x = (np.arange(target[0]) * inverse[0, 0] + inverse[0, 2]).astype(np.float32)
+    y = (np.arange(target[1]) * inverse[1, 1] + inverse[1, 2]).astype(np.float32)
+    return cv2.remap(image, *np.meshgrid(x, y), cv2.INTER_NEAREST)
+
+
+def recording_frames(recording, stamps, size, rate, send_imu):
+    """Yield images in capture order, with every IMU sample before the frame that follows it."""
+    import cv2
+
+    wanted = {stamp: i for i, stamp in enumerate(stamps)}
+    to_track = resize(size[0] / recording.cameras[0].size[0], size[1] / recording.cameras[0].size[1])
+
+    def scaled(camera, path):
+        image = camera.read(path)
+        return cv2.resize(image, size, interpolation=cv2.INTER_AREA) if camera.size != size else image
+
+    samples = iter(recording.imu[recording.imu[:, 0] >= 0] if send_imu else ())
+    pending = next(samples, None)
+    due, last = 0.0, max(stamps)
+    for stamp, first, second in recording.frames:
+        if stamp > last:
+            break
+        seconds, index = recording.seconds(stamp), wanted.get(stamp, -1)
+        if index < 0 and seconds < due - 1e-3:
+            continue
+        if seconds >= due - 1e-3:
+            due = max(due + 1 / rate, seconds)
+        while pending is not None and pending[0] <= seconds:
+            yield 1 + pending[0], IMU_TAG, pending[1:]
+            pending = next(samples, None)
+        images = [scaled(recording.cameras[0], first)]
+        if recording.setup == "stereo":
+            images.append(scaled(recording.cameras[1], second))
+        elif recording.setup == "rgbd":
+            depth = recording.cameras[0].read(second, depth=True)
+            images.append(sample_depth(depth, to_track, size))
+        # Monocular frames keep the plain layout that the lead-in expects.
+        yield (seconds if recording.setup == "mono" else 1 + seconds), index, images
+
+
+def apply_imu(reply, selected, sent, recording, notes):
+    """Give a monocular result metric scale and a gravity direction, when the motion allows it."""
+    from ..imu_alignment import align
+
+    segment = selected[0]["segment"]
+    # Undo the lead-in offset. The first forward frame is the recording's origin.
+    offset = min(sent.values())
+    rows = [(sent[s] - offset, pose) for s, g, pose in reply["trajectory"] if g == segment and s in sent]
+    try:
+        scale, gravity, info = align([t for t, _ in rows], [p for _, p in rows], recording.imu, recording.rig_from_imu)
+    except ValueError as exc:
+        notes.append(f"IMU not applied: {exc}. Scale stays relative.")
+        return None, dict(applied=False, reason=str(exc))
+    for view in selected:
+        pose = np.array(view["pose"])
+        pose[:3, 3] *= scale
+        view["pose"] = pose.tolist()
+        view["points"] = [[i, u, v, z * scale] for i, u, v, z in view["points"]]
+    return -gravity, dict(applied=True, method="Trajectory alignment", **info)
+
+
+def reconstruct_recording(frames, settings, full, size, cancel, progress):
+    from ..recording import LABELS, Recording
+
+    progress(0.22, "Reading the sensor recording")
+    setup, use_imu = settings["camera_setup"], settings["use_imu"]
+    recording = Recording(settings["input_path"], setup, use_imu)
+    if recording.cameras[0].size != full:
+        raise ValueError("Training images do not match the cam0 resolution.")
+    stamps = [int(Path(i).stem) for i in settings["_source_ids"]]
+    K, notes = recording.cameras[0].K, []
+    fused = use_imu and setup != "mono"
+    job = dict(setup=setup, size=size, loop_closure=settings["loop_closure"], trajectory=use_imu and not fused,
+               cameras=[camera_job(c.K, full, size, rig) for c, rig in zip(recording.cameras, recording.rig)])
+    if setup == "rgbd":
+        job["depth_scale"] = recording.depth_scale
+    if fused:
+        job["imu"] = dict(recording.imu_config, rig_from_imu=recording.rig_from_imu.tolist())
+    source = recording_frames(recording, stamps, size, settings["tracking_fps"], fused)
+    if setup == "mono":
+        source = with_lead_in(source)  # Reversed motion would contradict a fused IMU.
+    progress(0.32, f"Starting cuVSLAM. {LABELS[setup]}{' with IMU' if use_imu else ''}.")
+    reply, sent = follow(source, job, frames, cancel, progress)
+    selected = finish(reply, frames, notes, progress)
+    up, imu = None, dict(applied=False)
+    if fused:
+        down = [g for s, g in reply["gravity"] if s == selected[0]["segment"]]
+        imu = dict(applied=True, method="cuVSLAM fusion", gravity_samples=len(down))
+        if down:
+            # Later estimates have seen more motion.
+            up = -np.median(np.array(down[len(down) // 2:]), axis=0)
+        else:
+            notes.append("cuVSLAM did not report gravity. Cameras are leveled from their average orientation.")
+    elif use_imu:
+        up, imu = apply_imu(reply, selected, sent, recording, notes)
+    measured = None
+    if setup == "rgbd":
+        paths = {stamp: second for stamp, _, second in recording.frames}
+
+        def measured(index, to_grid, grid):
+            depth = recording.cameras[0].read(paths[stamps[index]], depth=True)
+            return sample_depth(depth, to_grid, grid).astype(np.float32) / recording.depth_scale
+
+    metric = setup != "mono" or imu["applied"]
+    return Result(make_views(selected, frames, size, K, measured), dict(
+        cuvslam=reply["version"], camera_setup=setup, imu=imu, tracking_size=list(size),
+        lens=dict(method="Recording calibration", focal_px=float(K[0, 0]),
+                  hfov_degrees=math.degrees(2 * math.atan(full[0] / (2 * K[0, 0])))),
+        frames_tracked=reply["frames"], tracking_segments=reply["segments"],
+        loop_closures=reply["loop_closures"], notes=notes,
+    ), scale="metric" if metric else "relative", up=up)

@@ -208,7 +208,8 @@ class SetupPanelTests(unittest.TestCase):
 
     def test_source_order_and_picker_routing(self):
         panel = self.panel
-        labels = ["Single video", "Multiple videos", "360 videos", "Mixed videos (regular + 360)", "Image folder"]
+        labels = ["Single video", "Multiple videos", "360 videos", "Mixed videos (regular + 360)", "Image folder",
+                  "Sensor recording (stereo, RGB-D, IMU)"]
         with (patch.object(panel, "_draw_single_source") as single,
               patch.object(panel, "_draw_video_sequence") as multiple,
               patch.object(panel, "_draw_panorama") as panorama,
@@ -284,6 +285,35 @@ class SetupPanelTests(unittest.TestCase):
         labels = [c.args[0] for c in self.ui.method_calls if c[0] in ("checkbox", "collapsing_header", "heading")]
         self.assertLess(labels.index("Skip blurry frames"), labels.index("Automatic masking"))
         self.assertLess(labels.index("Automatic masking"), labels.index("Reconstruction model"))
+
+    def test_sensor_recording_setup_and_imu_option(self):
+        panel = self.panel
+        self.ui.combo.side_effect = [(True, 5), (True, 2)]
+        self.ui.path_input.return_value = (True, str(self.preferences.parent))
+        self.ui.checkbox.return_value = (True, False)
+        self.ui.input_float.return_value = (True, 4.0)
+        panel._draw_source(self.ui)
+        self.assertTrue(panel.recording and panel.use_image_dir)
+        self.assertEqual((panel.camera_setup, panel.use_imu, panel.recording_fps), ("rgbd", False, 4.0))
+        self.ui.checkbox.assert_called_once_with("Use IMU", True)
+        self.assertIn("Visual SLAM", panel._start_block())
+        panel.key, spec = "cuvslam", main_panel.MODELS["cuvslam"]
+        panel.options = spec.options()
+        panel._hardware = dict(supported=True, detected=True, total_vram_gib=16.0, free_vram_gib=14.0)
+        self.assertEqual(panel._start_block(), "")
+        self.assertTrue(panel._exports_depth(spec))
+        with patch.object(panel, "_missing_dependencies", return_value=()), patch.object(panel, "_training_active", return_value=False), \
+                patch.object(panel, "_start_job") as job, patch.object(main_panel, "hardware_report", return_value=panel._hardware), \
+                patch.object(main_panel, "run_worker", return_value=self.preferences.parent) as run:
+            panel._start_reconstruction()
+            self.assertEqual(panel._status, "")
+            job.call_args.args[1](Mock())
+        sent = run.call_args.args[0]
+        self.assertEqual([sent[k] for k in ("recording", "camera_setup", "use_imu", "fps", "input_is_images")],
+                         [True, "rgbd", False, 4.0, True])
+        self.ui.combo.side_effect = [(True, 0), (False, 1)]
+        panel._draw_source(self.ui)
+        self.assertFalse(panel.recording or panel.use_image_dir)
 
     def test_masking_setup_is_separate_from_reconstruction_method(self):
         panel = self.panel
