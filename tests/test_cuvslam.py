@@ -26,7 +26,6 @@ from feedforward import cuvslam_runtime as runtime, installer, pipeline
 from feedforward.backends import MODELS, cuvslam, source_problem, validate
 
 SIZE, FOCAL, FPS, COUNT = (640, 360), 520.0, 30, 150
-UNIT = 1.0  # Meters per monocular unit. The recording tests change it.
 K = np.array([[FOCAL, 0, (SIZE[0] - 1) / 2], [0, FOCAL, (SIZE[1] - 1) / 2], [0, 0, 1.0]])
 
 FAKE = '''
@@ -54,7 +53,7 @@ def pose(m):
     q = [(m[2,1]-m[1,2])/(4*w), (m[0,2]-m[2,0])/(4*w), (m[1,0]-m[0,1])/(4*w), w]
     return N(rotation=q, translation=list(m[:3, 3]))
 class Tracker:
-    OdometryMode = N(Mono="mono", Multicamera="stereo", Inertial="inertial", RGBD="rgbd", Multisensor="multi")
+    OdometryMode = N(Multicamera="stereo", Inertial="inertial", RGBD="rgbd", Multisensor="multi")
     @staticmethod
     def OdometryMultisensorSettings(*, depth_camera_ids, depth_scale_factor):
         assert depth_camera_ids == [0]
@@ -70,7 +69,7 @@ class Tracker:
         assert (odometry_mode == "rgbd") == (rgbd_settings is not None)
         return N(mode=odometry_mode, depth_scale=multisensor_settings or rgbd_settings)
     @staticmethod
-    def SlamConfig(*, sync_mode, max_map_size, max_landmarks_distance):
+    def SlamConfig(*, sync_mode, max_map_size):
         assert sync_mode and max_map_size == 0
         return True
     def __init__(self, rig, odometry, slam=None):
@@ -127,19 +126,18 @@ class Tracker:
         errors = [np.abs(small - np.array(s)).mean() for s in WORLD["thumbs"]]
         self.frame = int(np.argmin(errors))
         c2w = np.array(WORLD["poses"][self.frame]); w2c = np.linalg.inv(c2w)
-        cold = (self.config.mode == "mono" and self.n < 4) or (self.n > 20 and self.frame in WORLD["lost"])
+        lost = self.frame in WORLD["lost"]
         obs, lms = [], []
         for i, p in enumerate(WORLD["points"]):
             x = w2c[:3, :3] @ p + w2c[:3, 3]
             u, v = (self.cam.focal[k] * x[k] / x[2] + self.cam.principal[k] for k in (0, 1))
-            x = x / WORLD["unit"] if self.config.mode == "mono" else x
             if x[2] > 0 and 0 <= u < self.cam.size[0] - 1 and 0 <= v < self.cam.size[1] - 1:
                 obs.append(N(id=i, u=u, v=v))
                 lms.append(N(id=i, coords=list(x) if i % 50 else [x[0] + 5, x[1], x[2]]))
         gravity = list(c2w[:3, :3].T @ np.array(WORLD["down"]) * 9.81) if self.rig.imus and self.n > 10 else None
-        self.state = N(warming_up=cold, observations=obs, landmarks=lms, gravity=gravity)
+        self.state = N(warming_up=False, observations=obs, landmarks=lms, gravity=gravity)
         self.check_sensors(stamp, images, depths)
-        if self.config.mode == "mono": c2w[:3, 3] /= WORLD["unit"]
+        if lost: return N(world_from_rig=None), None
         self.poses.append(N(timestamp_ns=stamp, pose=pose(c2w)))
         drift = c2w.copy(); drift[0, 3] += 0.01 * ((self.n - 1) // 3)
         return N(world_from_rig=N(pose=pose(drift if self.slam else c2w))), None
@@ -224,140 +222,6 @@ def imu_samples(pose, duration, *, rate=200, noise=1.0, seed=1):
     return np.array(rows)
 
 
-@unittest.skipIf(os.name == "nt", "The stand-in runs with a Linux python3")
-class CuvslamPipelineTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.images, cls.points = render()
-
-    def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(Path, "home", return_value=self.root))
-        self.video = self.root / "walk.mp4"
-        writer = cv2.VideoWriter(str(self.video), cv2.VideoWriter_fourcc(*"mp4v"), FPS, SIZE)
-        for image in self.images:
-            writer.write(cv2.cvtColor(image, cv2.COLOR_GRAY2BGR))
-        writer.release()
-        self.install([])
-
-    def install(self, lost, images=None):
-        site = self.root / "site"
-        (site / "cuvslam").mkdir(parents=True, exist_ok=True)
-        (site / "cuvslam/__init__.py").write_text(FAKE)
-        (site / "cuvslam/world.json").write_text(json.dumps(dict(
-            poses=[true_pose(i).tolist() for i in range(COUNT)], points=self.points.tolist(), lost=lost,
-            thumbs=[i[::12, ::12].tolist() for i in images or self.images],
-            cam1=CAM0_CAM1.tolist(), imu=CAM0_IMU.tolist(), down=DOWN.tolist(), unit=UNIT)))
-        runtime.marker().parent.mkdir(parents=True, exist_ok=True)
-        runtime.marker().write_text(json.dumps(dict(version=runtime.VERSION, distro="", root=str(site))))
-        self.enterContext(patch.object(runtime, "command", lambda distro, *a: [sys.executable, *a]))
-
-    def settings(self, **extra):
-        fov = float(np.degrees(2 * np.arctan(SIZE[0] / (2 * FOCAL))))
-        return dict(MODELS["cuvslam"].options(), input_path=str(self.video), input_is_images=False, fps=6.0, hfov=fov,
-                    output_dir=str(self.root / "out"), point_budget=5000, auto_level=False, tracking_size=640) | extra
-
-    def run_job(self, **extra):
-        output = pipeline.run_pipeline(self.settings(**extra), Event(), lambda *_: None)
-        report = json.loads((output / "feedforward.json").read_text())
-        rows = [r.split() for r in (output / "sparse/0/images.txt").read_text().splitlines() if r]
-        points = np.loadtxt(output / "sparse/0/points3D.txt")
-        return output, report, rows, points
-
-    def check_poses(self, report, rows):
-        """Exported cameras must match the true pose of the exact source frame, up to one rigid transform."""
-        first = None
-        for row, frame in zip(rows, report["frames"], strict=True):
-            self.assertEqual(row[9], frame["image"])
-            true = true_pose(int(cuvslam.FRAME_ID.search(frame["source"])[1]))
-            qw, qx, qy, qz, *t = map(float, row[1:8])
-            from scipy.spatial.transform import Rotation
-            w2c = np.eye(4)
-            w2c[:3, :3], w2c[:3, 3] = Rotation.from_quat([qx, qy, qz, qw]).as_matrix(), t
-            offset = true @ w2c
-            first = offset if first is None else first
-            np.testing.assert_allclose(offset, first, atol=2e-3)
-
-    def test_video_to_colmap(self):
-        output, report, rows, points = self.run_job()
-        self.assertEqual(len(rows), COUNT // 5)
-        self.assertEqual(report["diagnostics"]["notes"], [])
-        # Every source frame up to the last sample, plus the reversed lead-in.
-        self.assertGreater(report["diagnostics"]["frames_tracked"], COUNT + 40)
-        self.assertEqual(report["diagnostics"]["loop_closures"], 1)
-        self.assertNotIn("omitted_images", report)
-        self.assertFalse((output / "depths").exists())
-        self.assertIn("NVIDIA Community License", (output / "MODEL_USAGE_NOTICE.txt").read_text())
-        self.check_poses(report, rows)
-        # Seeds come from true landmarks. The deliberately wrong ones (every 50th) are rejected.
-        self.assertGreater(len(points), 200)
-        distance = np.linalg.norm(points[:, None, 1:4] - self.points[None], axis=2)
-        self.assertLess(distance.min(1).max(), 0.05)
-        self.assertFalse(set(distance.argmin(1)[distance.min(1) < 0.01]) & set(range(0, len(self.points), 50)))
-        width, height, fx, fy, cx, cy = map(float, (output / "sparse/0/cameras.txt").read_text().split()[2:8])
-        np.testing.assert_allclose([width, height, fx, fy, cx, cy], [640, 360, FOCAL, FOCAL, 320, 180], atol=1e-6)
-        # An identical request opens the finished dataset without tracking again.
-        with patch.object(pipeline, "infer") as again:
-            self.assertEqual(self.run_job()[0], output)
-            again.assert_not_called()
-
-    def test_lost_tracking_keeps_one_segment_and_reopens(self):
-        self.install(list(range(20, 24)))
-        output, report, rows, _ = self.run_job()
-        self.assertEqual(report["image_count"], len(rows))
-        self.assertEqual(len(rows) + len(report["omitted_images"]), COUNT // 5)
-        self.assertEqual(len(list((output / "images").iterdir())), len(rows))
-        self.assertIn("without a reliable pose", report["diagnostics"]["notes"][0])
-        self.assertTrue(all(name > "frame_000005" for name in (r[9] for r in rows)))
-        with patch.object(pipeline, "infer") as again:
-            self.assertEqual(self.run_job()[0], output)
-            again.assert_not_called()
-
-    def test_total_loss_and_tracker_errors_are_reported(self):
-        self.install(list(range(COUNT)))
-        with self.assertRaisesRegex(RuntimeError, "tracked only"):
-            self.run_job()
-        (self.root / "site/cuvslam/__init__.py").write_text("raise RuntimeError('no CUDA device')")
-        with self.assertRaisesRegex(RuntimeError, "no CUDA device"):
-            self.run_job()
-        with self.assertRaisesRegex(RuntimeError, "no CUDA device"):
-            cuvslam.check_imports()
-        self.assertFalse(any(p.name.startswith("walk") for p in (self.root / "out").iterdir()))
-
-    def test_image_folder(self):
-        folder = self.root / "photos"
-        folder.mkdir()
-        for i in range(0, COUNT, 5):
-            cv2.imwrite(str(folder / f"{i:03d}.png"), self.images[i])
-        _, report, rows, _ = self.run_job(input_path=str(folder), input_is_images=True, loop_closure=False)
-        self.assertEqual(len(rows), COUNT // 5)
-        self.assertEqual(report["diagnostics"]["loop_closures"], 0)
-
-    def test_lens_estimate_from_images(self):
-        frames = []
-        for i in range(0, COUNT, 3):
-            frames.append(self.root / f"{i:03d}.png")
-            cv2.imwrite(str(frames[-1]), self.images[i])
-        focal, info = cuvslam.calibrate(frames, Event(), lambda *_: None)
-        self.assertAlmostEqual(focal / FOCAL, 1, delta=0.03)
-        self.assertGreater(info["images"], 12)
-        flat = [self.root / f"flat{i}.png" for i in range(8)]
-        for path in flat:
-            cv2.imwrite(str(path), np.full(SIZE[::-1], 90, np.uint8))
-        with self.assertRaisesRegex(RuntimeError, "horizontal field of view"):
-            cuvslam.calibrate(flat, Event(), lambda *_: None)
-
-    def test_cancel_stops_the_tracker(self):
-        cancel = Event()
-
-        def progress(_, message):
-            if message.startswith("Tracking"):
-                cancel.set()
-
-        with self.assertRaises(InterruptedError):
-            pipeline.run_pipeline(self.settings(), cancel, progress)
-
-
 def write_recording(folder, *, distorted=False, start=1403636579763555584):
     """A small EuRoC-style recording of the rendered scene with every sensor."""
     planes, _ = scene()
@@ -404,34 +268,93 @@ PAD = 60
 
 
 @unittest.skipIf(os.name == "nt", "The stand-in runs with a Linux python3")
-class RecordingTests(CuvslamPipelineTests):
-    """Every camera setup, with and without the IMU, through the full export."""
-
-    # Do not repeat the inherited video tests.
-    test_video_to_colmap = test_lost_tracking_keeps_one_segment_and_reopens = None
-    test_total_loss_and_tracker_errors_are_reported = test_image_folder = None
-    test_lens_estimate_from_images = test_cancel_stops_the_tracker = None
+class RecordingTests(unittest.TestCase):
+    """Stereo and RGB-D, with and without the IMU, through the full export."""
 
     @classmethod
     def setUpClass(cls):
-        super().setUpClass()
+        cls.images, cls.points = render()
         cls.storage = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.storage.cleanup)
         cls.plain, cls.lens = Path(cls.storage.name) / "plain/mav0", Path(cls.storage.name) / "lens/mav0"
         write_recording(cls.plain)
         write_recording(cls.lens, distorted=True)
 
-    def record(self, setup, imu, folder=None, unit=1.0, **extra):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(Path, "home", return_value=self.root))
+        self.enterContext(patch.object(runtime, "command", lambda distro, *a: [sys.executable, *a]))
+
+    def install(self, lost=(), images=None):
+        site = self.root / "site"
+        (site / "cuvslam").mkdir(parents=True, exist_ok=True)
+        (site / "cuvslam/__init__.py").write_text(FAKE)
+        (site / "cuvslam/world.json").write_text(json.dumps(dict(
+            poses=[true_pose(i).tolist() for i in range(COUNT)], points=self.points.tolist(), lost=list(lost),
+            thumbs=[i[::12, ::12].tolist() for i in images or self.images],
+            cam1=CAM0_CAM1.tolist(), imu=CAM0_IMU.tolist(), down=DOWN.tolist())))
+        runtime.marker().parent.mkdir(parents=True, exist_ok=True)
+        runtime.marker().write_text(json.dumps(dict(version=runtime.VERSION, distro="", root=str(site))))
+
+    def settings(self, setup, imu, folder=None, **extra):
+        return dict(MODELS["cuvslam"].options(), input_path=str((folder or self.plain).parent), input_is_images=True,
+                    recording=True, camera_setup=setup, use_imu=imu, fps=6.0, output_dir=str(self.root / "out"),
+                    point_budget=5000, auto_level=False, tracking_size=640) | extra
+
+    def run_job(self, settings):
+        output = pipeline.run_pipeline(settings, Event(), lambda *_: None)
+        report = json.loads((output / "feedforward.json").read_text())
+        rows = [r.split() for r in (output / "sparse/0/images.txt").read_text().splitlines() if r]
+        return output, report, rows, np.loadtxt(output / "sparse/0/points3D.txt")
+
+    def record(self, setup, imu, folder=None, lost=(), **extra):
         images = None
         if folder:  # Only lets the stand-in recognize frames. Geometry is compared with an independent rendering.
             from feedforward.recording import Recording
 
-            source = Recording(folder, "mono", False)
+            source = Recording(folder, "stereo", False)
             images = [source.cameras[0].read(path) for _, path, _ in source.frames]
-        with patch.object(sys.modules[__name__], "UNIT", unit):
-            self.install([], images)
-        return self.run_job(input_path=str((folder or self.plain).parent), input_is_images=True, recording=True,
-                            camera_setup=setup, use_imu=imu, **extra)
+        self.install(lost, images)
+        return self.run_job(self.settings(setup, imu, folder, **extra))
+
+    def test_finished_dataset_is_reopened(self):
+        output, report, *_ = self.record("stereo", True)
+        self.assertEqual(report["diagnostics"]["loop_closures"], 1)
+        self.assertEqual(report["diagnostics"]["frames_tracked"], (COUNT // 5 - 1) * 5 + 1)
+        self.assertIn("NVIDIA Community License", (output / "MODEL_USAGE_NOTICE.txt").read_text())
+        with patch.object(pipeline, "infer") as again:
+            self.assertEqual(self.run_job(self.settings("stereo", True))[0], output)
+            again.assert_not_called()
+
+    def test_lost_tracking_keeps_one_segment(self):
+        output, report, rows, _ = self.record("stereo", False, lost=range(30, 34), loop_closure=False)
+        self.assertEqual(report["image_count"], len(rows))
+        self.assertGreater(len(report["omitted_images"]), 4)
+        self.assertEqual(len(rows) + len(report["omitted_images"]), COUNT // 5)
+        self.assertEqual(len(list((output / "images").iterdir())), len(rows))
+        self.assertTrue(all(r[9] > max(report["omitted_images"]) for r in rows))
+        self.assertIn("without a reliable pose", report["diagnostics"]["notes"][0])
+
+    def test_total_loss_and_tracker_errors_are_reported(self):
+        with self.assertRaisesRegex(RuntimeError, "tracked only"):
+            self.record("stereo", False, lost=range(COUNT))
+        (self.root / "site/cuvslam/__init__.py").write_text("raise RuntimeError('no CUDA device')")
+        with self.assertRaisesRegex(RuntimeError, "no CUDA device"):
+            self.run_job(self.settings("stereo", False))
+        with self.assertRaisesRegex(RuntimeError, "no CUDA device"):
+            cuvslam.check_imports()
+        self.assertFalse(any(p.name.startswith("plain") for p in (self.root / "out").iterdir()))
+
+    def test_cancel_stops_the_tracker(self):
+        self.install()
+        cancel = Event()
+
+        def progress(_, message):
+            if message.startswith("Tracking"):
+                cancel.set()
+
+        with self.assertRaises(InterruptedError):
+            pipeline.run_pipeline(self.settings("rgbd", True), cancel, progress)
 
     def true_points(self, points):
         """Distance from every exported point to the closest scene plane, in meters."""
@@ -443,7 +366,7 @@ class RecordingTests(CuvslamPipelineTests):
             distance.append(np.abs((points[:, 1:4] - origin) @ normal))
         return np.min(distance, axis=0)
 
-    def check(self, report, rows, scale=1.0):
+    def check(self, report, rows):
         from scipy.spatial.transform import Rotation
 
         self.assertEqual(len(rows), COUNT // 5)
@@ -452,7 +375,7 @@ class RecordingTests(CuvslamPipelineTests):
             qw, qx, qy, qz, *t = map(float, row[1:8])
             R = Rotation.from_quat([qx, qy, qz, qw]).as_matrix()
             np.testing.assert_allclose(R, true[:3, :3].T, atol=1e-4)
-            np.testing.assert_allclose(-R.T @ t, true[:3, 3] * scale, atol=2e-3 + 0.05 * abs(scale - 1))
+            np.testing.assert_allclose(-R.T @ t, true[:3, 3], atol=2e-3)
 
     def test_stereo_and_stereo_inertial(self):
         for imu in (False, True):
@@ -473,19 +396,8 @@ class RecordingTests(CuvslamPipelineTests):
             self.assertGreater(len(points), 4000)
             self.assertLess(np.percentile(self.true_points(points), 95), 0.03)
 
-    def test_mono_scale_from_imu(self):
-        _, report, rows, points = self.record("mono", False, unit=3.7)
-        self.check(report, rows, 1 / 3.7)
-        self.assertEqual(report["scale"], "relative")
-        _, report, rows, points = self.record("mono", True, unit=3.7)
-        info = report["diagnostics"]["imu"]
-        self.assertTrue(info["applied"], report["diagnostics"]["notes"])
-        self.assertEqual(report["scale"], "metric")
-        self.assertAlmostEqual(info["scale"] / 3.7, 1, delta=0.08)
-        self.check(report, rows, info["scale"] / 3.7)
-
     def test_gravity_levels_the_scene(self):
-        for setup in ("stereo", "rgbd", "mono"):
+        for setup in ("stereo", "rgbd"):
             _, report, rows, _ = self.record(setup, True, auto_level=True)
             from scipy.spatial.transform import Rotation
             qw, qx, qy, qz = map(float, rows[0][1:5])
@@ -532,69 +444,24 @@ class RecordingTests(CuvslamPipelineTests):
             Recording(broken, "stereo", True)
         (broken / "cam0/data.csv").write_text("1,../../secret.png\n")
         with self.assertRaisesRegex(ValueError, "inside cam0/data"):
-            Recording(broken, "mono", False)
+            Recording(broken, "stereo", False)
         with self.assertRaisesRegex(ValueError, "EuRoC"):
-            Recording(self.root, "mono", False)
+            Recording(self.root, "stereo", False)
         with self.assertRaisesRegex(ValueError, "Visual SLAM"):
-            validate(dict(MODELS["loopmap"].options(), recording=True, input_is_images=True, camera_setup="mono", use_imu=True))
-
-
-class ImuAlignmentTests(unittest.TestCase):
-    """The real alignment on synthetic motion with IMU bias and noise."""
-
-    @staticmethod
-    def walk(t):
-        pose = rigid(6 * np.sin(1.1 * t), 25 * np.sin(0.4 * t), 4 * np.cos(0.9 * t))
-        pose[:3, 3] = [0.8 * t + 0.15 * np.sin(1.7 * t), 0.05 * np.sin(6 * t), 1.2 * np.sin(0.5 * t)]
-        return pose
-
-    def solve(self, pose, seconds, unit, noise=0.002, imu_noise=1.0):
-        from feedforward.imu_alignment import align
-
-        rng, times = np.random.default_rng(5), np.arange(0, seconds, 1 / 30)
-        poses = np.array([pose(t) for t in times])
-        poses[:, :3, 3] = (poses[:, :3, 3] + noise * rng.normal(size=(len(times), 3))) / unit
-        return align(times, poses, imu_samples(pose, seconds, noise=imu_noise), CAM0_IMU)
-
-    def test_scale_gravity_and_bias(self):
-        for unit in (0.2, 1.0, 9.0):
-            scale, gravity, info = self.solve(self.walk, 30, unit)
-            self.assertAlmostEqual(scale / unit, 1, delta=0.03)
-            self.assertLess(np.degrees(np.arccos(gravity @ DOWN / 9.81)), 0.5)
-            np.testing.assert_allclose(info["gyro_bias"], GYRO_BIAS, atol=0.004)
-
-    def test_unobservable_scale_is_refused(self):
-        def steady(t):
-            pose = np.eye(4)
-            pose[0, 3] = 0.7 * t  # Constant velocity carries no scale information.
-            return pose
-
-        with self.assertRaisesRegex(ValueError, "not enough acceleration"):
-            self.solve(steady, 20, 2.0)
-        with self.assertRaisesRegex(ValueError, "too little"):
-            self.solve(self.walk, 2, 1.0)
-
-    def test_wrong_calibration_is_refused(self):
-        from feedforward.imu_alignment import align
-
-        times = np.arange(0, 20, 1 / 30)
-        poses, imu = np.array([self.walk(t) for t in times]), imu_samples(self.walk, 20)
-        with self.assertRaisesRegex(ValueError, "rotations disagree"):
-            align(times, poses, imu, rigid(90, 0, 0) @ CAM0_IMU)
-        with self.assertRaisesRegex(ValueError, "gravity"):
-            align(times, poses, imu * [1, 1, 1, 1, 0.5, 0.5, 0.5], CAM0_IMU)
+            validate(dict(MODELS["loopmap"].options(), recording=True, input_is_images=True, camera_setup="stereo", use_imu=True))
 
 
 class CuvslamRuntimeTests(unittest.TestCase):
     def test_source_limits(self):
-        base = dict(MODELS["cuvslam"].options(), input_is_images=False, input_path="a.mp4", fps=10)
+        base = dict(MODELS["cuvslam"].options(), input_is_images=True, recording=True, camera_setup="stereo",
+                    use_imu=True, fps=3.0)
         validate(base)
-        for bad, message in ((dict(input_path=["a.mp4", "b.mp4"]), "one continuous"), (dict(panorama=True), "360"),
-                             (dict(auto_mask=dict(model="sam")), "PyTorch"), (dict(hfov=4), "field of view"),
-                             (dict(tracking_fps=1), "tracking rate")):
+        for bad, message in ((dict(recording=False), "Sensor recording"), (dict(camera_setup="mono"), "Stereo or RGB-D"),
+                             (dict(auto_mask=dict(model="sam")), "PyTorch"), (dict(tracking_fps=1), "tracking rate")):
             with self.assertRaisesRegex(ValueError, message):
                 validate(dict(base, **bad))
-        self.assertEqual(source_problem("loopmap", 4, True, "sam"), "")
+        self.assertEqual(source_problem("loopmap", False, "sam"), "")
+        self.assertIn("Visual SLAM", source_problem("loopmap", True))
 
     def test_wheel_choice(self):
         self.assertEqual(runtime.cuda_tag(dict(driver="581.29")), "cu13")

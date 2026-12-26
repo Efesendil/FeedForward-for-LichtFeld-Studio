@@ -100,7 +100,7 @@ with each asset. Original release files may lack embedded notices.
 | [LingBot-Map 2.0](https://github.com/Robbyant/lingbot-map-v2) | Fast causal streaming and longer walks. No GCR or global loop correction | 1,200 | Public, CC BY-NC 4.0 plus component terms |
 | [VGGT-Omega](https://github.com/facebookresearch/vggt-omega) | One global pass on a compact set of overlapping views | 64 | Gated, FAIR noncommercial research |
 | [LoopMap](https://github.com/facebookresearch/loopmap) | Iterative alignment from the original images with optional CPU offload | 120 | Gated, FAIR noncommercial research |
-| [cuVSLAM](https://github.com/nvidia-isaac/cuVSLAM) | Camera tracking for one continuous video. Sparse seed cloud, no depth maps | 600 | Public, NVIDIA Community License |
+| [cuVSLAM](https://github.com/nvidia-isaac/cuVSLAM) | Calibrated stereo or RGB-D recordings, with optional IMU. Real-world scale | 600 | Public, NVIDIA Community License |
 
 On first use, **Iterative** selects **LoopMap** and **Feed-forward**
 defaults to **VGGT-Omega**. LoopMap always uses its built-in VGGT-Omega
@@ -116,31 +116,21 @@ active model is installed and run.
 
 ### NVIDIA cuVSLAM
 
-Choose **Method > Visual SLAM** to place the cameras with classic visual SLAM
-instead of a neural network. cuVSLAM follows every frame of the video, up to
-the tracking rate, and FeedForward exports the images you sampled. There are
-no model weights to download and no image count limit from VRAM.
+cuVSLAM tracks calibrated stereo or RGB-D recordings, with or without an IMU.
+Choose the source **Sensor recording (stereo, RGB-D, IMU)** and **Method >
+Visual SLAM**, then pick the camera setup and turn **Use IMU** on or off.
 
-- **Good for** long, steady walkthroughs with texture and sideways motion.
-- **Not supported**: multiple clips, 360 video and Detailed (SAM) masking.
-- **Output**: poses, one pinhole camera and a sparse seed cloud. Scale is relative.
+| Camera setup | IMU | Seed cloud | Training depth maps |
+| --- | --- | --- | --- |
+| Stereo | Optional, fused during tracking | Sparse landmarks | No |
+| RGB-D | Optional, fused during tracking. NVIDIA calls this mode experimental | Measured depth | Yes |
+
+Both give real-world scale in meters. There are no model weights to download.
+
+- **Normal videos, photos and 360 footage** need one of the other models.
+- **Detailed (SAM) masking** is not available with cuVSLAM.
+- **Recordings** need calibration and synchronized timestamps. See the [recording format](SETUP.md#sensor-recordings).
 - **Windows** needs WSL2 with Ubuntu 24.04. See [cuVSLAM setup](SETUP.md#cuvslam-on-windows).
-
-#### Stereo, RGB-D and IMU
-
-Choose the source **Sensor recording (stereo, RGB-D, IMU)**, pick the camera
-setup and turn **Use IMU** on or off.
-
-| Camera setup | With IMU | Scale |
-| --- | --- | --- |
-| Stereo | cuVSLAM fuses it during tracking | Meters, with or without IMU |
-| RGB-D | cuVSLAM fuses it during tracking. NVIDIA calls this mode experimental | Meters, with or without IMU |
-| Monocular | Applied after tracking for scale and gravity. Does not make tracking more robust | Meters with IMU, relative without |
-
-cuVSLAM cannot fuse an IMU with a single camera without depth, so FeedForward
-aligns the finished monocular path to the IMU instead. If the recording has too
-little acceleration, it says so and keeps relative scale. Phone and GoPro videos
-need converting to a calibrated recording first. See the [recording format](SETUP.md#sensor-recordings).
 
 **Status** · Experimental. The export path is covered by automated tests
 against a stand-in for NVIDIA's library. Tracking with the real library on a

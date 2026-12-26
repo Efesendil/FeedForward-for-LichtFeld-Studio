@@ -110,7 +110,7 @@ class PipelineTests(unittest.TestCase):
     def test_presets(self):
         for spec in MODELS.values():
             for i in range(3):
-                validate(spec.options(i))
+                validate(dict(spec.options(i), **({} if spec.dense else dict(recording=True, camera_setup="stereo", use_imu=True))))
         with self.assertRaises(ValueError):
             validate(dict(MODELS["loopmap"].options(), resolution=401))
 
@@ -458,7 +458,7 @@ class PipelineTests(unittest.TestCase):
         from feedforward.licensing import receipt, VERSION
         secret = "hf_" + "X" * 20
         self.frames[0].rename(self.source / (secret + ".jpg"))
-        for spec in MODELS.values():
+        for spec in (s for s in MODELS.values() if s.dense):  # cuVSLAM needs a recording. See test_cuvslam.
             with self.subTest(model=spec.key):
                 receipt(spec).touch()
                 settings = dict(self.settings, **spec.options(), token=secret, password=secret,
@@ -476,9 +476,8 @@ class PipelineTests(unittest.TestCase):
                               data["license_url"], data["attribution"], data["restrictions"]):
                     self.assertIn(value, notice)
                 self.assertIn("GPL-3.0-or-later", notice)
-                self.assertEqual("FAIR" in notice, spec.key not in ("lingbot1", "cuvslam"))
-                owner = "Robbyant" if spec.key.startswith("lingbot") else "NVIDIA" if spec.key == "cuvslam" else "Meta"
-                self.assertIn(owner, notice)
+                self.assertEqual("FAIR" in notice, spec.key != "lingbot1")
+                self.assertIn("Robbyant" if spec.key.startswith("lingbot") else "Meta", notice)
 
     def test_receipt_required_before_replay(self):
         from feedforward.licensing import receipt

@@ -879,21 +879,12 @@ class FeedForwardPanel(lf.ui.Panel):
         if changed:
             self.quality = idx
             if idx < 3:
-                lens = self.options.get("hfov")
                 self.options = spec.options(idx)
-                if "hfov" in self.options:
-                    self.options["hfov"] = lens or 0.0  # The lens is a fact, not a quality setting.
                 self._reset_frame_limit()
             else:
                 # LichtFeld only reads default_open when creating a header.
                 # Recreate just this header on explicit selection, never while typing.
                 self._advanced_epoch += 1
-        with ui.column():
-            if "hfov" in self.options and not self.recording:
-                _, self.options["hfov"] = ui.input_float(
-                    "Horizontal field of view (degrees)", self.options["hfov"], 1.0, 5.0, "%.1f"
-                )
-                self._tooltip(ui, "0 estimates the lens from the clip. Enter a known value for the recorded video mode.")
         with ui.column():
             self._draw_frame_limit(ui, spec)
         with ui.column():
@@ -1045,10 +1036,7 @@ class FeedForwardPanel(lf.ui.Panel):
             self.camera_setup = setups[index]
         _, self.use_imu = ui.checkbox("Use IMU", self.use_imu)
         with ui.column():
-            if self.use_imu and self.camera_setup == "mono":
-                ui.text_wrapped("The IMU sets real-world scale and gravity after tracking. It does not help tracking itself. "
-                                "Vary speed and direction while recording.")
-            elif self.use_imu:
+            if self.use_imu:
                 ui.text_wrapped("cuVSLAM uses the IMU during tracking."
                                 + (" RGB-D with IMU is experimental in cuVSLAM." if self.camera_setup == "rgbd" else ""))
         _, self.recording_fps = ui.input_float("Training images per second", self.recording_fps, 0.5, 1.0, "%.1f")
@@ -1333,12 +1321,9 @@ class FeedForwardPanel(lf.ui.Panel):
             self._memory_override = None
         if self.mixed_video and not 0 < len(self._panorama_clips()) < len(self.mixed_paths):
             return "Add at least one regular video and one stitched 360 video."
-        videos = len(self._sequence_paths()) if self.multi_video else 1
-        if problem := source_problem(self.key, videos, self.panorama,
+        if problem := source_problem(self.key, self.recording,
                                      self.mask_options["model"] if self.auto_mask else ""):
             return problem
-        if self.recording and self.key != "cuvslam":
-            return "Sensor recordings need cuVSLAM. Choose Method > Visual SLAM."
         if self.auto_mask:
             if self.panorama and self.mask_options["ground_only"] and self.pano_options["pano_bottom"] == 0:
                 return "Add a bottom view or disable bottom-only detection."
@@ -1694,9 +1679,6 @@ class FeedForwardPanel(lf.ui.Panel):
                 detail += " | IMU used"
             if m.get("scale") == "metric":
                 detail += " | metric scale"
-            for note in (m.get("diagnostics") or {}).get("notes", []):
-                if note.startswith("IMU not applied"):
-                    detail += " | " + note
             if stat and stat.get("agreement") is not None:
                 detail += f" | {stat['agreement']:.1%} agreement on visible tests"
             if ba:
@@ -1732,7 +1714,7 @@ class FeedForwardPanel(lf.ui.Panel):
             self._status_changed("Select a source first.", failed=True)
             return
         from ..installer import interpreter
-        if problem := source_problem(self.key, 1, False, self.mask_options["model"]):
+        if problem := source_problem(self.key, self.key == "cuvslam", self.mask_options["model"]):
             self._status_changed(problem, failed=True)
             return
         if not interpreter(self.key).is_file():

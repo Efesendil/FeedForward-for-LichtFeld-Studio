@@ -99,14 +99,10 @@ def odometry_config(vslam, job):
         mode = modes.Multisensor
         options["multisensor_settings"] = vslam.Tracker.OdometryMultisensorSettings(
             depth_camera_ids=[0], depth_scale_factor=job["depth_scale"])
-    elif setup == "rgbd":
+    else:
         mode = modes.RGBD
         options["rgbd_settings"] = vslam.Tracker.OdometryRGBDSettings(
             depth_camera_id=0, depth_scale_factor=job["depth_scale"])
-    elif imu:
-        raise ValueError("cuVSLAM cannot fuse an IMU with one camera without depth.")
-    else:
-        mode = modes.Mono
     return vslam.Tracker.OdometryConfig(
         odometry_mode=mode, async_sba=False, enable_observations_export=True, enable_landmarks_export=True, **options)
 
@@ -134,9 +130,8 @@ def run(vslam, np, job, stream, send):
     odometry = odometry_config(vslam, job)
     slam = None
     if job["loop_closure"]:
-        # Offline use. Keep every pose graph node, and do not cut landmarks at
-        # 100 units because monocular scale is arbitrary.
-        slam = vslam.Tracker.SlamConfig(sync_mode=True, max_map_size=0, max_landmarks_distance=10000.0)
+        # Offline use. Keep every pose graph node instead of the latest 300.
+        slam = vslam.Tracker.SlamConfig(sync_mode=True, max_map_size=0)
     tracker = vslam.Tracker(build_rig(vslam, np, job), odometry, slam)
 
     raw, training, gravity, segments = {}, [], [], {}
@@ -160,8 +155,7 @@ def run(vslam, np, job, stream, send):
             depths = [np.frombuffer(read_exact(stream, 2 * width * height), np.uint16).reshape(height, width)]
         estimate, _ = tracker.track(stamp, images, depths=depths)
         state = tracker.odom.get_state()
-        # Monocular tracking always returns a pose. While it initializes or is
-        # lost it repeats the previous one and only reports warming_up.
+        # A lost frame has no pose. A pose reported while warming up is not final.
         valid = estimate.world_from_rig is not None and not state.warming_up
         if valid and not tracking:
             segment += 1
@@ -200,8 +194,7 @@ def run(vslam, np, job, stream, send):
         item["pose"] = final[stamp].tolist() if item["segment"] >= 0 else None
     # Gravity is reported in the moving rig frame. Bring it to world axes per segment.
     down = [[segments[s], (final[s][:3, :3] @ g).tolist()] for s, g in gravity]
-    trajectory = [[s, segments[s], final[s].tolist()] for s in sorted(final)] if job.get("trajectory") else []
-    send(event="result", gravity=down, trajectory=trajectory, views=training, frames=count, segments=segment + 1, loop_closures=loops,
+    send(event="result", gravity=down, views=training, frames=count, segments=segment + 1, loop_closures=loops,
          version=str(vslam.get_version()[0]))
 
 

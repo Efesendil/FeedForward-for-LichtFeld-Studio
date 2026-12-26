@@ -109,7 +109,7 @@ class Spec:
     @property
     def imports(self):
         if not self.torch:
-            return ["numpy", "scipy", "PIL", "cv2", "pycolmap", "yaml"]
+            return ["numpy", "scipy", "PIL", "cv2", "yaml"]
         modules = [
             "torch",
             "numpy",
@@ -253,7 +253,7 @@ MODELS = {
         Spec(
             "cuvslam",
             "cuVSLAM",
-            "NVIDIA visual SLAM. Follows a single video at full rate with loop closure and exports camera poses with a sparse seed cloud. Runs in WSL2 on Windows.",
+            "NVIDIA visual SLAM for calibrated stereo or RGB-D recordings, with an optional IMU and loop closure. Runs in WSL2 on Windows.",
             "nvidia-isaac/cuVSLAM",
             "51631ba358ea51262342f9ae649820d639363eb9",
             "",
@@ -269,7 +269,6 @@ MODELS = {
                 tracking_fps=(15, 30, 60),
                 tracking_size=(640, 960, 1280),
                 loop_closure=(True, True, True),
-                hfov=(0.0, 0.0, 0.0),
             ),
             confidence=False,
             method="Visual SLAM",
@@ -297,14 +296,12 @@ def estimate_gib(s, count):
     return (9 if s["compact_weights"] else 11) + min(count, 72) * 0.045
 
 
-def source_problem(key, videos, panorama, mask_model=""):
-    """Limits that follow from tracking one moving camera."""
+def source_problem(key, recording, mask_model=""):
+    """cuVSLAM and calibrated sensor recordings only work together."""
     if key != "cuvslam":
-        return ""
-    if panorama:
-        return "cuVSLAM does not support 360 or mixed videos. Choose LoopMap or another model."
-    if videos > 1:
-        return "cuVSLAM tracks one continuous video. Choose Single video or another model."
+        return "Sensor recordings need cuVSLAM. Choose Method > Visual SLAM." if recording else ""
+    if not recording:
+        return "cuVSLAM needs a stereo or RGB-D recording. Choose Source > Sensor recording, or another model for normal video."
     if mask_model == "sam":
         return "Detailed masking needs a PyTorch model. Choose Lightweight or Balanced masking with cuVSLAM."
     return ""
@@ -314,25 +311,19 @@ def validate(s):
     if s["backend"] == "loopmap" and s.get("accelerate", "auto") not in LOOPMAP_ACCELERATION:
         raise ValueError("Unknown LoopMap acceleration preset.")
     spec = MODELS[s["backend"]]
-    source = s.get("input_path")
-    problem = source_problem(spec.key, len(source) if isinstance(source, list) else 1, s.get("panorama"),
-                             (s.get("auto_mask") or {}).get("model", ""))
+    problem = source_problem(spec.key, s.get("recording"), (s.get("auto_mask") or {}).get("model", ""))
     if problem:
         raise ValueError(problem)
     if s.get("recording"):
         from ..recording import SETUPS
 
-        if spec.key != "cuvslam":
-            raise ValueError("Sensor recordings need cuVSLAM. Choose Method > Visual SLAM.")
         if s.get("camera_setup") not in SETUPS or type(s.get("use_imu")) is not bool:
-            raise ValueError("Choose Monocular, Stereo or RGB-D for the recording.")
+            raise ValueError("Choose Stereo or RGB-D for the recording.")
         if not 0.1 <= s.get("fps", 3.0) <= 60:
             raise ValueError("Choose a custom frame rate between 0.1 and 60 FPS.")
     if spec.key == "cuvslam":
         if not 5 <= s["tracking_fps"] <= 240 or not 320 <= s["tracking_size"] <= 3840:
             raise ValueError("Use a tracking rate from 5 to 240 FPS and a tracking size from 320 to 3840 pixels.")
-        if s["hfov"] and not 10 <= s["hfov"] <= 150:
-            raise ValueError("Use a horizontal field of view from 10 to 150 degrees, or 0 to estimate it.")
     if not s.get("input_is_images") and not 0.1 <= s.get("fps", 3.0) <= 60:
         raise ValueError("Choose a custom frame rate between 0.1 and 60 FPS.")
     if s.get("panorama"):

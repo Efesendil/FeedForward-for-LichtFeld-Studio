@@ -64,8 +64,8 @@ algorithm changes to invalidate cached constrained reconstructions.
 `Spec.torch=False` marks a backend that manages its own process. `Spec.dense=False`
 marks sparse geometry and disables depth maps. cuVSLAM uses both.
 
-- `backends/cuvslam.py` runs in the normal worker. It decodes the video,
-  estimates the focal length, sends grayscale frames and builds the views.
+- `backends/cuvslam.py` runs in the normal worker. It sends
+  undistorted frames and IMU samples in time order and builds the views.
 - `backends/cuvslam_tracker.py` runs in Linux with NVIDIA's wheel. It is sent
   over stdin, so no path translation or second plugin copy is needed. Keep it
   self-contained and compatible with Python 3.10.
@@ -73,21 +73,16 @@ marks sparse geometry and disables depth maps. cuVSLAM uses both.
   builds the launch command. Update `VERSION`, `WHEELS` and the Spec revisions
   together. Version 18 renames the wheels and changes the `Tracker` constructor.
 
-In monocular mode cuVSLAM 17 always returns a pose. While it initializes or
-is lost it repeats the last one and sets `State.warming_up`. Never export such
-a frame. The opening two seconds are played backwards first so tracking has
-started before the first training image. `get_all_slam_poses` supplies poses
-corrected by loop closures. Landmarks are in the current camera frame, so their
-Z is camera-Z depth. Those that miss their own observation by over 3 px are dropped.
+A frame without a pose, or one reported while `State.warming_up` is set, is never
+exported. Only the longest continuous stretch is kept. `get_all_slam_poses`
+supplies poses corrected by loop closures. Landmarks are in the current camera
+frame, so their Z is camera-Z depth. Those that miss their own observation by
+over 3 px are dropped.
 
 `recording.py` reads and undistorts EuRoC-style recordings. cam0 is the rig
 origin. The mode is Multicamera or Inertial for stereo, RGBD or Multisensor for
-RGB-D. IMU samples are interleaved with frames in time order and the lead-in is
-skipped when the IMU is fused, because reversed motion would contradict it.
-`imu_alignment.py` handles monocular recordings. It preintegrates the IMU over
-0.4 second windows, then solves gyro bias, gravity, accelerometer bias, velocities
-and scale. It refuses a scale with over 10 percent standard error. `Result.up`
-carries measured gravity to the exporter.
+RGB-D. `Result.up` carries measured gravity to the exporter. cuVSLAM also has a
+monocular mode, which this plugin does not use.
 
 `tests/test_cuvslam.py` replaces NVIDIA's library with a stand-in that knows
 the true poses. It verifies the protocol, coordinates and export, not tracking quality.

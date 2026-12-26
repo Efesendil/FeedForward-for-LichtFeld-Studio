@@ -3,7 +3,7 @@
 
 """Calibrated sensor recordings in the EuRoC folder layout. Used by cuVSLAM only.
 
-cam0 (and cam1, depth0, imu0) each hold sensor.yaml, data.csv and data/. The parent
+cam0, cam1 or depth0, and imu0 each hold sensor.yaml, data.csv and data/. The parent
 folder of mav0 also works. Images are undistorted here, so tracking and export
 both see an ideal pinhole camera.
 """
@@ -13,8 +13,8 @@ from pathlib import Path
 
 import numpy as np
 
-SETUPS = ("mono", "stereo", "rgbd")
-LABELS = {"mono": "Monocular", "stereo": "Stereo", "rgbd": "RGB-D"}
+SETUPS = ("stereo", "rgbd")
+LABELS = {"stereo": "Stereo", "rgbd": "RGB-D"}
 STEREO_TOLERANCE = 1_000_000  # ns, cuVSLAM's own limit for a synchronized rig.
 DEPTH_TOLERANCE = 20_000_000
 NOISE = ("gyroscope_noise_density", "gyroscope_random_walk", "accelerometer_noise_density", "accelerometer_random_walk")
@@ -149,17 +149,16 @@ class Recording:
     def __init__(self, folder, setup, use_imu):
         root = locate(folder)
         if setup not in SETUPS:
-            raise ValueError("Choose Monocular, Stereo or RGB-D.")
+            raise ValueError("Choose Stereo or RGB-D.")
         self.setup, self.cameras = setup, [Camera(root / "cam0")]
         frames = _images(root / "cam0")
-        second = [None] * len(frames)
         self.depth_scale = None
         if setup == "stereo":
             self.cameras.append(Camera(root / "cam1"))
             if self.cameras[1].size != self.cameras[0].size:
                 raise ValueError("Both stereo cameras need the same resolution.")
             second = _match(frames, _images(root / "cam1"), STEREO_TOLERANCE)
-        elif setup == "rgbd":
+        else:
             try:
                 self.depth_scale = float(_config(root / "depth0")["depth_scale"])
             except (KeyError, TypeError, ValueError):
@@ -167,13 +166,10 @@ class Recording:
             if not self.depth_scale > 0:
                 raise ValueError("depth0/sensor.yaml needs depth_scale, the pixel value of one meter (often 1000).")
             second = _match(frames, _images(root / "depth0"), DEPTH_TOLERANCE)
-        if setup != "mono":
-            kept = [(s, a, b) for (s, a), b in zip(frames, second) if b is not None]
-            if len(kept) < 0.5 * len(frames):
-                raise ValueError(f"Only {len(kept)} of {len(frames)} cam0 images have a matching "
-                                 f"{'cam1' if setup == 'stereo' else 'depth0'} image. Check the timestamps.")
-        else:
-            kept = [(s, a, None) for s, a in frames]
+        kept = [(s, a, b) for (s, a), b in zip(frames, second) if b is not None]
+        if len(kept) < 0.5 * len(frames):
+            raise ValueError(f"Only {len(kept)} of {len(frames)} cam0 images have a matching "
+                             f"{'cam1' if setup == 'stereo' else 'depth0'} image. Check the timestamps.")
         # Repeated timestamps cannot be tracked.
         kept = [row for i, row in enumerate(kept) if not i or row[0] > kept[i - 1][0]]
         self.origin = kept[0][0]

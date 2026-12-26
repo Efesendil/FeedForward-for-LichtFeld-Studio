@@ -288,7 +288,7 @@ class SetupPanelTests(unittest.TestCase):
 
     def test_sensor_recording_setup_and_imu_option(self):
         panel = self.panel
-        self.ui.combo.side_effect = [(True, 5), (True, 2)]
+        self.ui.combo.side_effect = [(True, 5), (True, 1)]
         self.ui.path_input.return_value = (True, str(self.preferences.parent))
         self.ui.checkbox.return_value = (True, False)
         self.ui.input_float.return_value = (True, 4.0)
@@ -314,6 +314,7 @@ class SetupPanelTests(unittest.TestCase):
         self.ui.combo.side_effect = [(True, 0), (False, 1)]
         panel._draw_source(self.ui)
         self.assertFalse(panel.recording or panel.use_image_dir)
+        self.assertIn("Sensor recording", panel._start_block())
 
     def test_masking_setup_is_separate_from_reconstruction_method(self):
         panel = self.panel

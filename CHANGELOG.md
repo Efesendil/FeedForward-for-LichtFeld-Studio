@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.0 (2026-12-26)
+
+- Removed monocular tracking from cuVSLAM, including normal videos, image
+  folders, the lens estimate and the separate IMU alignment. cuVSLAM now reads
+  stereo or RGB-D recordings only, each with the **Use IMU** option.
+- For normal videos and photos, use LoopMap, VGGT-Omega or LingBot-Map.
+
 ## 1.5.0 (2026-12-26)
 
 - New source **Sensor recording (stereo, RGB-D, IMU)** for cuVSLAM. It reads

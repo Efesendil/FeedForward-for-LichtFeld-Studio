@@ -135,13 +135,8 @@ drivers use CUDA 12. If you have several distributions, Ubuntu-24.04 is
 preferred. Set `FEEDFORWARD_WSL_DISTRO` to choose another one. Ubuntu 22.04
 also works. On Linux the same steps run directly without WSL.
 
-**Lens.** Leave **Horizontal field of view** at 0 to estimate it from the clip.
-Enter the value for your recording mode if the estimate fails or looks wrong.
-The export assumes a pinhole camera, so correct GoPro or other wide-angle
-distortion before importing the video.
-
 **Lost tracking.** Fast turns, blur or blank walls can interrupt tracking. The
-scale can change afterwards, so FeedForward keeps the longest continuous
+position can be wrong afterwards, so FeedForward keeps the longest continuous
 stretch and reports how many images it left out.
 
 To remove the Linux files, delete `~/.local/share/feedforward` in Ubuntu.
@@ -172,8 +167,7 @@ need the same clock. Stereo pairs must match within 1 ms. Record the IMU at
 100 Hz or more, ideally 200 Hz. Poor calibration or timing makes results worse
 than leaving the IMU off.
 
-For **Monocular with IMU**, record at least 10 to 20 seconds and vary your speed
-and direction. Constant motion carries no scale information.
+Lens distortion is removed for you.
 
 ### Sign in with a browser
 

@@ -423,7 +423,8 @@ def install_dependencies(cancel, progress, key, refine=False, *, uv=None, host_p
         from . import cuvslam_runtime
 
         run(pip + ["--index-url", "https://pypi.org/simple", "numpy", "scipy>=1.11", "Pillow",
-                   "opencv-python-headless>=4.8,<5", "pycolmap==3.13.0", "pyyaml"], 0.10, "Installing reconstruction packages")
+                   "opencv-python-headless>=4.8,<5", "pyyaml", *(["pycolmap==3.13.0"] if refine else [])], 0.10,
+            "Installing reconstruction packages")
         cuvslam_runtime.install(uv, python, report, cancel, progress)
         _check(spec, python, refine, cancel, progress)
         return
